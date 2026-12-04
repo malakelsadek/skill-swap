@@ -1,52 +1,89 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { KEYS } from '../../core/config';
+import { Staff } from '../../core/models';
 import { PayrollService, calcNet } from './payroll.service';
+
+const nour: Staff = { id: 1, name: 'Nour Hassan', role: 'Support Lead', baseSalary: 12000, allowances: 1500, deductions: 700 };
+const hady: Staff = { id: 2, name: 'Hady Samir', role: 'Platform Engineer', baseSalary: 18000, allowances: 2500, deductions: 1200 };
+
+function setup() {
+  TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+  return { svc: TestBed.inject(PayrollService), server: TestBed.inject(HttpTestingController) };
+}
+
+async function loaded() {
+  const ctx = setup();
+  const done = ctx.svc.load();
+  ctx.server.expectOne('/api/staff').flush({ staff: [nour, hady] });
+  await done;
+  return ctx;
+}
 
 describe('calcNet', () => {
   it('adds allowances and subtracts deductions', () => {
     expect(calcNet({ baseSalary: 10000, allowances: 1500, deductions: 700 })).toBe(10800);
   });
+
+  it('rounds to cents', () => {
+    expect(calcNet({ baseSalary: 100.105, allowances: 0, deductions: 0 })).toBe(100.11);
+  });
 });
 
 describe('PayrollService', () => {
-  let svc: PayrollService;
+  afterEach(() => TestBed.inject(HttpTestingController).verify());
 
-  beforeEach(() => {
-    localStorage.clear();
-    TestBed.resetTestingModule();
-    TestBed.configureTestingModule({});
-    svc = TestBed.inject(PayrollService);
+  it('loads the staff list and totals the net pay', async () => {
+    const { svc } = await loaded();
+    expect(svc.staff().length).toBe(2);
+    expect(svc.total()).toBe(12800 + 19300);
+    expect(svc.loading()).toBeFalse();
   });
 
-  it('starts with seed staff and saves them', () => {
-    expect(svc.staff().length).toBeGreaterThan(0);
-    expect(JSON.parse(localStorage.getItem(KEYS.staff)!).length).toBe(svc.staff().length);
+  it('adds a member and appends what the server saved', async () => {
+    const { svc, server } = await loaded();
+    const done = svc.add({ name: 'New', role: 'QA', baseSalary: 5000, allowances: 0, deductions: 0 });
+    const request = server.expectOne({ method: 'POST', url: '/api/staff' });
+    expect(request.request.body.name).toBe('New');
+    request.flush({ message: 'Staff member added', staff: { id: 3, name: 'New', role: 'QA', baseSalary: 5000, allowances: 0, deductions: 0 } });
+    expect(await done).toBeNull();
+    expect(svc.staff().map((s) => s.id)).toEqual([1, 2, 3]);
   });
 
-  it('adds, updates and removes a member and persists to localStorage', () => {
-    expect(svc.add({ name: 'Test', role: 'QA', baseSalary: 5000, allowances: 100, deductions: 50 })).toBeNull();
-    const added = svc.staff().find((s) => s.name === 'Test')!;
-    expect(JSON.parse(localStorage.getItem(KEYS.staff)!).length).toBe(svc.staff().length);
-
-    expect(svc.update({ ...added, baseSalary: 6000 })).toBeNull();
-    expect(svc.staff().find((s) => s.id === added.id)!.baseSalary).toBe(6000);
-
-    svc.remove(added.id);
-    expect(svc.staff().some((s) => s.id === added.id)).toBe(false);
+  it('updates a member without sending the id in the body', async () => {
+    const { svc, server } = await loaded();
+    const done = svc.update({ ...nour, baseSalary: 13000 });
+    const request = server.expectOne({ method: 'PUT', url: '/api/staff/1' });
+    expect(request.request.body.id).toBeUndefined();
+    request.flush({ message: 'Staff member saved', staff: { ...nour, baseSalary: 13000 } });
+    expect(await done).toBeNull();
+    expect(svc.staff()[0].baseSalary).toBe(13000);
   });
 
-  it('rejects invalid input', () => {
-    const before = svc.staff().length;
-    expect(svc.add({ name: ' ', role: 'QA', baseSalary: 5000, allowances: 0, deductions: 0 })).toBe('Name is required');
-    expect(svc.add({ name: 'A', role: 'QA', baseSalary: -1, allowances: 0, deductions: 0 })).toBeTruthy();
-    expect(svc.add({ name: 'A', role: 'QA', baseSalary: 100, allowances: 0, deductions: 500 })).toBeTruthy();
-    expect(svc.staff().length).toBe(before);
+  it('removes a member from the list after the server deletes it', async () => {
+    const { svc, server } = await loaded();
+    const done = svc.remove(1);
+    server.expectOne({ method: 'DELETE', url: '/api/staff/1' }).flush({ message: 'Staff member deleted' });
+    expect(await done).toBeNull();
+    expect(svc.staff().map((s) => s.id)).toEqual([2]);
   });
 
-  it('generates a monthly report whose total equals the sum of nets', () => {
-    const report = svc.generateReport('2026-11');
-    expect(report.month).toBe('2026-11');
-    expect(report.totalNet).toBe(report.lines.reduce((sum, l) => sum + l.net, 0));
-    expect(report.totalNet).toBe(svc.totalNet());
+  it('keeps the list and returns the server message when validation fails', async () => {
+    const { svc, server } = await loaded();
+    const done = svc.add({ name: '', role: 'QA', baseSalary: 5000, allowances: 0, deductions: 0 });
+    server
+      .expectOne('/api/staff')
+      .flush({ message: 'The name field is required.', errors: { name: ['The name field is required.'] } }, { status: 422, statusText: 'Unprocessable' });
+    expect(await done).toBe('The name field is required.');
+    expect(svc.staff().length).toBe(2);
+  });
+
+  it('asks the server for the report of the chosen month and saves it as a file', async () => {
+    const { svc, server } = setup();
+    const click = spyOn(HTMLAnchorElement.prototype, 'click');
+    const done = svc.downloadReport('2026-11');
+    server.expectOne('/api/payroll/report?month=2026-11').flush({ month: '2026-11', lines: [], totalNet: 0 });
+    expect(await done).toBeNull();
+    expect(click).toHaveBeenCalled();
   });
 });

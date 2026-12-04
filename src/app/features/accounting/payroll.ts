@@ -6,7 +6,7 @@ import { PayrollService, calcNet } from './payroll.service';
 
 const EMPTY = { name: '', role: '', baseSalary: 0, allowances: 0, deductions: 0 };
 
-// Component state (form, editing id, month, error) = signals/fields here; shared staff data = PayrollService.
+// Component state (form, editing id, month, error) = signals/fields here; shared staff data = PayrollService (API).
 @Component({
   selector: 'app-payroll',
   imports: [FormsModule, DecimalPipe],
@@ -16,7 +16,7 @@ const EMPTY = { name: '', role: '', baseSalary: 0, allowances: 0, deductions: 0 
         <h1>Staff payroll</h1>
         <div class="report">
           <input type="month" [ngModel]="month()" (ngModelChange)="month.set($event)" aria-label="Report month" />
-          <button type="button" (click)="svc.downloadReport(month())">Generate monthly report (JSON)</button>
+          <button type="button" (click)="download()">Generate monthly report (JSON)</button>
         </div>
       </header>
 
@@ -30,6 +30,7 @@ const EMPTY = { name: '', role: '', baseSalary: 0, allowances: 0, deductions: 0 
         @if (editingId()) { <button type="button" class="ghost" (click)="cancel()">Cancel</button> }
       </form>
       @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
+      @if (svc.loading()) { <p role="status">Loading staff...</p> }
 
       <div class="table-scroll">
         <table>
@@ -47,14 +48,14 @@ const EMPTY = { name: '', role: '', baseSalary: 0, allowances: 0, deductions: 0 
                 <td data-label="Net"><strong>{{ net(s) | number }}</strong></td>
                 <td class="actions">
                   <button type="button" (click)="edit(s)">Edit</button>
-                  <button type="button" class="danger" (click)="svc.remove(s.id)">Delete</button>
+                  <button type="button" class="danger" (click)="remove(s.id)">Delete</button>
                 </td>
               </tr>
             } @empty {
               <tr><td colspan="7">No staff yet.</td></tr>
             }
           </tbody>
-          <tfoot><tr><td colspan="5">Total net payroll</td><td colspan="2"><strong>{{ svc.totalNet() | number }}</strong></td></tr></tfoot>
+          <tfoot><tr><td colspan="5">Total net payroll</td><td colspan="2"><strong>{{ svc.total() | number }}</strong></td></tr></tfoot>
         </table>
       </div>
     </section>
@@ -88,15 +89,27 @@ export class Payroll {
   protected readonly error = signal('');
   protected form = { ...EMPTY };
 
+  constructor() {
+    void this.svc.load().then((error) => this.error.set(error ?? ''));
+  }
+
   protected net(s: Staff): number {
     return calcNet(s);
   }
 
-  protected submit(): void {
+  protected async submit(): Promise<void> {
     const id = this.editingId();
-    const error = id ? this.svc.update({ ...this.form, id }) : this.svc.add({ ...this.form });
+    const error = id ? await this.svc.update({ ...this.form, id }) : await this.svc.add({ ...this.form });
     this.error.set(error ?? '');
     if (!error) this.cancel();
+  }
+
+  protected async remove(id: number): Promise<void> {
+    this.error.set((await this.svc.remove(id)) ?? '');
+  }
+
+  protected async download(): Promise<void> {
+    this.error.set((await this.svc.downloadReport(this.month())) ?? '');
   }
 
   protected edit(s: Staff): void {
