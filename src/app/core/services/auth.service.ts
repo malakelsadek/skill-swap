@@ -1,67 +1,80 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { Injectable, Injector, computed, inject, signal } from '@angular/core';
+import { Observable, firstValueFrom } from 'rxjs';
 import { KEYS } from '../config';
 import { Role, User } from '../models';
-import { hashPassword } from '../utils';
 import { StorageService } from './storage.service';
 
-export type NewUser = Omit<User, 'id' | 'role'>; // password is plain here, hashed by register()
+/** What the sign-up form sends. The server keeps only the last 4 card digits and hashes the password. */
+export type NewUser = Pick<User, 'username' | 'name' | 'email' | 'picture' | 'preferences'> & {
+  password: string;
+  cardNumber: string;
+  expiry: string;
+};
 
+export type ProfileChanges = Partial<Pick<User, 'name' | 'email' | 'picture' | 'preferences'>>;
+
+/** The first validation message from Laravel, or its general message. */
+export function serverMessage(error: unknown): string {
+  const body = (error as HttpErrorResponse).error;
+  const first = Object.values<string[]>(body?.errors ?? {})[0]?.[0];
+  return first ?? body?.message ?? 'The server is unavailable. Please try again later.';
+}
+
+/**
+ * Login state. The real session lives on the server (HttpOnly cookie); this service only mirrors
+ * the current user in a signal so pages and guards can read it.
+ */
 @Injectable({ providedIn: 'root' })
 export class AuthService {
+  // Resolved on use: the interceptor injects this service, so injecting HttpClient eagerly would be circular.
+  private injector = inject(Injector);
   private storage = inject(StorageService);
 
-  /** The logged-in user, or null. Restored from sessionStorage so a refresh keeps the login. */
-  readonly currentUser = signal<User | null>(this.restore());
+  private get http(): HttpClient {
+    return this.injector.get(HttpClient);
+  }
+
+  readonly currentUser = signal<User | null>(null);
   readonly isLoggedIn = computed(() => this.currentUser() !== null);
 
-  private users(): User[] {
-    return this.storage.local.get<User[]>(KEYS.users) ?? [];
-  }
-
-  private restore(): User | null {
-    const session = this.storage.session.get<{ userId: number }>(KEYS.session);
-    return this.users().find((u) => u.id === session?.userId) ?? null;
-  }
-
-  /** Returns true on success. "Remember me" keeps only the username in a cookie, never the password. */
-  login(username: string, password: string, remember = false): boolean {
-    const user = this.users().find((u) => u.username === username.trim());
-    if (!user || user.password !== hashPassword(password)) return false;
-    this.storage.session.set(KEYS.session, { userId: user.id });
-    if (remember) this.storage.cookie.set(KEYS.rememberCookie, user.username);
-    else this.storage.cookie.remove(KEYS.rememberCookie);
-    this.currentUser.set(user);
-    return true;
-  }
-
-  logout(): void {
-    this.storage.session.remove(KEYS.session);
-    this.currentUser.set(null);
-  }
-
-  /** Creates a student account. Returns an error message, or null on success (does not log in). */
-  register(data: NewUser): string | null {
-    const users = this.users();
-    if (users.some((u) => u.username === data.username)) return 'Username already taken';
-    if (users.some((u) => u.email === data.email)) return 'Email already registered';
-    const id = Math.max(0, ...users.map((u) => u.id)) + 1;
-    const user: User = { ...data, id, role: 'student', password: hashPassword(data.password) };
-    this.storage.local.set(KEYS.users, [...users, user]);
-    return null;
-  }
-
-  /** Saves changes to the logged-in user's profile. Returns an error message, or null on success. */
-  updateProfile(changes: Partial<Pick<User, 'name' | 'email' | 'picture' | 'preferences'>>): string | null {
-    const me = this.currentUser();
-    if (!me) return 'Not logged in';
-    const users = this.users();
-    if (changes.email && users.some((u) => u.id !== me.id && u.email === changes.email)) {
-      return 'Email already registered';
+  /** Runs before the first page: the server initialises the cookies and tells us who is logged in. */
+  async init(): Promise<void> {
+    try {
+      const { user } = await firstValueFrom(this.http.get<{ user: User | null }>('/api/init'));
+      this.setUser(user);
+    } catch {
+      this.setUser(null); // the interceptor already told the user
     }
-    const updated: User = { ...me, ...changes };
-    this.storage.local.set(KEYS.users, users.map((u) => (u.id === me.id ? updated : u)));
-    this.currentUser.set(updated);
-    return null;
+  }
+
+  /** Each of these returns null on success, or a message to show on the form. */
+  login(username: string, password: string, remember = false): Promise<string | null> {
+    return this.send(this.http.post<{ user: User }>('/api/login', { username: username.trim(), password, remember }), (r) =>
+      this.setUser(r.user),
+    );
+  }
+
+  /** Creates a student account (does not log in). */
+  register(data: NewUser): Promise<string | null> {
+    return this.send(this.http.post('/api/register', data));
+  }
+
+  updateProfile(changes: ProfileChanges): Promise<string | null> {
+    return this.send(this.http.put<{ user: User }>('/api/profile', changes), (r) => this.setUser(r.user));
+  }
+
+  deleteAccount(password: string): Promise<string | null> {
+    return this.send(this.http.delete('/api/profile', { body: { password } }), () => this.forget());
+  }
+
+  logout(): Promise<string | null> {
+    return this.send(this.http.post('/api/logout', {}), () => this.forget());
+  }
+
+  /** Drops the local copy of the login (after logout, or when the server session is gone). */
+  forget(): void {
+    this.currentUser.set(null);
   }
 
   hasRole(...roles: Role[]): boolean {
@@ -69,8 +82,26 @@ export class AuthService {
     return user !== null && roles.includes(user.role);
   }
 
-  /** Username saved by "remember me", used to prefill the login form. */
+  /** Username saved by "remember me" (a cookie set by the server), used to prefill the login form. */
   rememberedUsername(): string {
     return this.storage.cookie.get(KEYS.rememberCookie) ?? '';
+  }
+
+  private async send<T>(request: Observable<T>, done?: (body: T) => void): Promise<string | null> {
+    try {
+      const body = await firstValueFrom(request);
+      done?.(body);
+      return null;
+    } catch (error) {
+      return serverMessage(error);
+    }
+  }
+
+  private setUser(user: User | null): void {
+    this.currentUser.set(user);
+    if (!user) return;
+    // shortcut: pages not yet moved to the API still look names up in the mock users list; remove once they do.
+    const users = this.storage.local.get<User[]>(KEYS.users) ?? [];
+    this.storage.local.set(KEYS.users, [...users.filter((u) => u.id !== user.id), user]);
   }
 }

@@ -33,3 +33,8 @@ Demo accounts: `admin`, `accountant`, `student1`, `student2`, `instructor1`, `in
 - Add routes inside the `auth:sanctum` group in `routes/api.php`; limit by role with `->middleware('role:accountant,admin')`.
 - Tables and models already exist. Change the schema with a **new** migration, never by editing an old one.
 - Authentication is a server session cookie (Sanctum SPA mode). Requests that change data need the CSRF token: call `GET /sanctum/csrf-cookie` first; Angular then sends it automatically.
+
+## Running the whole app
+Two terminals: `php artisan serve` in `backend/`, and `npm start` in the project root. Open http://localhost:4200. Angular forwards `/api` to port 8000 (`proxy.conf.json`).
+
+Moving your pages to the API: use `HttpClient` with relative `/api/...` URLs. The CSRF token and error messages are handled for you (`core/api.interceptor.ts`). In tests, `signIn('student1')` from `src/app/testing.ts` logs a demo user in without a server.

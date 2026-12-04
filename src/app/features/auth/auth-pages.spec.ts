@@ -1,16 +1,21 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { AuthService } from '../../core/services/auth.service';
-import { SeedService } from '../../core/services/seed.service';
+import { USERS_SEED } from '../../core/seed/users.seed';
 import { Login } from './login';
 import { Signup } from './signup';
 
 function setup() {
   localStorage.clear();
   sessionStorage.clear();
-  TestBed.configureTestingModule({ providers: [provideRouter([])] });
-  TestBed.inject(SeedService).init();
+  TestBed.configureTestingModule({ providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()] });
 }
+
+const server = () => TestBed.inject(HttpTestingController);
+const tick = () => new Promise((resolve) => setTimeout(resolve));
+const user = { ...USERS_SEED[2], username: 'newbie' };
 
 const validSignup = {
   username: 'newbie',
@@ -51,21 +56,30 @@ describe('Signup form', () => {
     });
   }
 
-  it('creates the account, stores only the last 4 card digits, and logs in', () => {
+  it('sends the account to the server, then logs in, without storing the card', async () => {
     const page = make();
-    const auth = TestBed.inject(AuthService);
+    spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
     page.form.setValue(validSignup);
-    page.submit();
-    expect(auth.currentUser()?.username).toBe('newbie');
-    expect(auth.currentUser()?.card.last4).toBe('1234');
+    const done = page.submit();
+    const register = server().expectOne('/api/register');
+    expect(register.request.body.cardNumber).toBe('4111 1111 1111 1234');
+    register.flush({});
+    await tick();
+    server().expectOne('/api/login').flush({ user });
+    await done;
+    expect(TestBed.inject(AuthService).currentUser()?.username).toBe('newbie');
     expect(JSON.stringify(localStorage)).not.toContain('4111');
   });
 
-  it('shows an error for a taken username', () => {
+  it('shows the server error for a taken username', async () => {
     const page = make();
     page.form.setValue({ ...validSignup, username: 'student1' });
-    page.submit();
-    expect(page.error()).toBe('Username already taken');
+    const done = page.submit();
+    server()
+      .expectOne('/api/register')
+      .flush({ errors: { username: ['The username has already been taken.'] } }, { status: 422, statusText: 'Unprocessable' });
+    await done;
+    expect(page.error()).toBe('The username has already been taken.');
   });
 });
 
@@ -79,18 +93,22 @@ describe('Login form', () => {
     expect(make().form.valid).toBe(false);
   });
 
-  it('shows an error for a wrong password', () => {
+  it('shows an error for a wrong password', async () => {
     const page = make();
     page.form.patchValue({ username: 'student1', password: 'nope' });
-    page.submit();
+    const done = page.submit();
+    server().expectOne('/api/login').flush({ message: 'Wrong username or password' }, { status: 401, statusText: 'Unauthorized' });
+    await done;
     expect(page.error()).toBe('Wrong username or password');
   });
 
-  it('logs in and goes home', () => {
+  it('logs in and goes home', async () => {
     const page = make();
     const navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
     page.form.patchValue({ username: 'student1', password: 'Pass1234' });
-    page.submit();
+    const done = page.submit();
+    server().expectOne('/api/login').flush({ user: USERS_SEED[2] });
+    await done;
     expect(TestBed.inject(AuthService).isLoggedIn()).toBe(true);
     expect(navigate).toHaveBeenCalledWith('/');
   });

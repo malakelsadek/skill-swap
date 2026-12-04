@@ -1,5 +1,6 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
+import { Router } from '@angular/router';
 import { CATEGORIES } from '../../core/config';
 import { Category } from '../../core/models';
 import { AuthService } from '../../core/services/auth.service';
@@ -36,6 +37,17 @@ import { readImage } from '../../core/utils';
             </dl>
             <button class="btn" type="button" (click)="startEdit()">Edit profile</button>
             @if (saved()) { <p class="ok" role="status"><app-success-check /> Profile saved</p> }
+            <div class="danger">
+              @if (!deleting()) {
+                <button class="btn secondary" type="button" (click)="deleting.set(true); error.set('')">Delete account</button>
+              } @else {
+                <label for="confirm">Deleting your account cannot be undone. Enter your password to confirm.</label>
+                <input id="confirm" type="password" autocomplete="current-password" #confirm />
+                @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
+                <button class="btn" type="button" (click)="remove(confirm.value)">Delete for good</button>
+                <button class="btn secondary" type="button" (click)="deleting.set(false)">Keep my account</button>
+              }
+            </div>
           } @else {
             <form [formGroup]="form" (ngSubmit)="save()" novalidate>
               <label for="name">Full name</label>
@@ -76,15 +88,18 @@ import { readImage } from '../../core/utils';
     dd { margin: 0; }
     .inline { display: flex; gap: 0.5rem; align-items: center; font-weight: 400; margin: 0.3rem 0; }
     .btn { margin: 0.8rem 0.4rem 0 0; }
+    .danger { margin-top: 1.5rem; border-top: 1px solid var(--border); }
     .ok { display: flex; align-items: center; gap: 0.5rem; color: var(--success); }
   `,
 })
 export class Profile {
   auth = inject(AuthService);
   private sound = inject(SoundService);
+  private router = inject(Router);
 
   categories = CATEGORIES;
   editing = signal(false);
+  deleting = signal(false);
   saved = signal(false);
   error = signal('');
   pictureError = signal('');
@@ -124,7 +139,17 @@ export class Profile {
     }
   }
 
-  save() {
+  async remove(password: string) {
+    const error = await this.auth.deleteAccount(password);
+    if (error) {
+      this.error.set(error);
+      this.sound.play('error');
+      return;
+    }
+    this.router.navigateByUrl('/');
+  }
+
+  async save() {
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       this.sound.play('error');
@@ -132,7 +157,7 @@ export class Profile {
     }
     const v = this.form.getRawValue();
     const u = this.auth.currentUser()!;
-    const error = this.auth.updateProfile({
+    const error = await this.auth.updateProfile({
       name: v.name.trim(),
       email: v.email.trim(),
       picture: this.newPicture ?? u.picture,

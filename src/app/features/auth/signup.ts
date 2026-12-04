@@ -5,7 +5,7 @@ import { CATEGORIES } from '../../core/config';
 import { Category } from '../../core/models';
 import { AuthService } from '../../core/services/auth.service';
 import { SoundService } from '../../core/services/sound.service';
-import { last4, readImage } from '../../core/utils';
+import { readImage } from '../../core/utils';
 
 @Component({
   selector: 'app-signup',
@@ -54,7 +54,7 @@ import { last4, readImage } from '../../core/utils';
         </fieldset>
 
         @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
-        <button class="btn" type="submit">Create account</button>
+        <button class="btn" type="submit" [disabled]="busy()">Create account</button>
         <p>Already have an account? <a routerLink="/login">Log in</a></p>
       </form>
     </section>
@@ -80,6 +80,7 @@ export class Signup {
   picture = signal('');
   pictureError = signal('');
   error = signal('');
+  busy = signal(false);
 
   form = inject(FormBuilder).nonNullable.group({
     username: ['', Validators.required],
@@ -111,29 +112,33 @@ export class Signup {
     }
   }
 
-  submit() {
+  async submit() {
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       this.fail();
       return;
     }
     const v = this.form.getRawValue();
-    const error = this.auth.register({
+    this.busy.set(true);
+    const error = await this.auth.register({
       username: v.username.trim(),
       name: v.name.trim(),
       email: v.email.trim(),
       picture: this.picture(),
       password: v.password,
-      card: { holder: v.name.trim(), last4: last4(v.cardNumber), expiry: v.expiry },
+      cardNumber: v.cardNumber,
+      expiry: v.expiry,
       preferences: { theme: 'light', favoriteCategories: this.selected(), sound: true },
     });
     if (error) {
+      this.busy.set(false);
       this.error.set(error);
       this.fail();
       return;
     }
     this.sound.play('success');
-    this.auth.login(v.username, v.password);
+    await this.auth.login(v.username, v.password);
+    this.busy.set(false);
     this.router.navigateByUrl('/');
   }
 
