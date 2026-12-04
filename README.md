@@ -11,7 +11,14 @@ Clone into a **short path** such as `C:\dev\skill-swap`. Deep folders (for examp
 
 You need Node.js, Google Chrome, [XAMPP](https://www.apachefriends.org) (PHP 8.2 and MySQL) and [Composer](https://getcomposer.org). In `C:\xampp\php\php.ini`, remove the `;` in front of `extension=zip`.
 
-1. Start **MySQL** in the XAMPP Control Panel and create a database named `skillswap`.
+Run the commands below in PowerShell. Open a new window after installing Composer, so `php` and `composer` are found.
+
+1. Start **MySQL** in the XAMPP Control Panel and create the database:
+
+```bash
+C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE skillswap"
+```
+
 2. Back end:
 
 ```bash
@@ -33,7 +40,8 @@ npm install
 Two terminals:
 
 ```bash
-cd backend && php artisan serve
+cd backend
+php artisan serve
 ```
 
 ```bash
@@ -51,7 +59,7 @@ Open http://localhost:4200. Angular forwards `/api` to the back end on port 8000
 | What | Command |
 |---|---|
 | Angular unit tests (Jasmine/Karma) | `npm test` (or `npm run test:ci` for headless) |
-| Laravel integration tests (PHPUnit) | `cd backend && php artisan test` |
+| Laravel integration tests (PHPUnit) | `php artisan test` (inside `backend/`) |
 
 ## Chat assistant (optional)
 
