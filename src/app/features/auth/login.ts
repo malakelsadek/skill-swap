@@ -42,7 +42,7 @@ import { SoundService } from '../../core/services/sound.service';
         <label class="inline"><input type="checkbox" formControlName="remember" /> Remember me</label>
 
         @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
-        <button class="btn" type="submit">Log in</button>
+        <button class="btn" type="submit" [disabled]="busy()">Log in</button>
         <p>No account yet? <a routerLink="/signup">Sign up</a></p>
       </form>
     </section>
@@ -68,6 +68,7 @@ export class Login {
 
   showPassword = signal(false);
   error = signal('');
+  busy = signal(false);
   form = inject(FormBuilder).nonNullable.group({
     username: [this.auth.rememberedUsername(), Validators.required],
     password: ['', Validators.required],
@@ -79,15 +80,18 @@ export class Login {
     return c.invalid && c.touched;
   }
 
-  submit() {
+  async submit() {
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       this.fail();
       return;
     }
     const { username, password, remember } = this.form.getRawValue();
-    if (!this.auth.login(username, password, remember)) {
-      this.error.set('Wrong username or password');
+    this.busy.set(true);
+    const error = await this.auth.login(username, password, remember);
+    this.busy.set(false);
+    if (error) {
+      this.error.set(error);
       this.fail();
       return;
     }

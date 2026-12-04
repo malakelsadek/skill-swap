@@ -1,85 +1,122 @@
+import { provideHttpClient, withInterceptors } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Router, UrlTree, provideRouter } from '@angular/router';
+import { signIn } from '../../testing';
+import { apiInterceptor } from '../api.interceptor';
 import { authGuard, roleGuard } from '../guards/auth.guard';
-import { NewUser, AuthService } from './auth.service';
-import { SeedService } from './seed.service';
+import { KEYS } from '../config';
+import { User } from '../models';
+import { USERS_SEED } from '../seed/users.seed';
+import { AuthService, NewUser } from './auth.service';
+import { NotifyService } from './notify.service';
+import { StorageService } from './storage.service';
 
-const newUser = (over: Partial<NewUser> = {}): NewUser => ({
+const sara = USERS_SEED.find((u) => u.username === 'student1')!;
+
+const newUser: NewUser = {
   username: 'newbie',
   name: 'New Bie',
   email: 'newbie@test.dev',
   picture: '',
   password: 'Secret123',
-  card: { holder: 'New Bie', last4: '9999', expiry: '01/30' },
+  cardNumber: '4111 1111 1111 1234',
+  expiry: '01/30',
   preferences: { theme: 'light', favoriteCategories: [], sound: true },
-  ...over,
-});
+};
 
 function setup() {
   localStorage.clear();
   sessionStorage.clear();
-  TestBed.configureTestingModule({ providers: [provideRouter([])] });
-  TestBed.inject(SeedService).init();
-  return TestBed.inject(AuthService);
+  TestBed.configureTestingModule({
+    providers: [provideRouter([]), provideHttpClient(withInterceptors([apiInterceptor])), provideHttpClientTesting()],
+  });
+  return {
+    auth: TestBed.inject(AuthService),
+    server: TestBed.inject(HttpTestingController),
+    notify: TestBed.inject(NotifyService),
+  };
 }
 
 describe('AuthService', () => {
-  it('logs in with the right password and stores only the user id in the session', () => {
-    const auth = setup();
-    expect(auth.login('student1', 'Pass1234')).toBe(true);
-    expect(auth.currentUser()?.role).toBe('student');
-    expect(sessionStorage.getItem('sw_session')).toBe('{"userId":3}');
+  afterEach(() => TestBed.inject(NotifyService).dismiss());
+
+  it('restores the login from the server on start', async () => {
+    const { auth, server } = setup();
+    const done = auth.init();
+    server.expectOne('/api/init').flush({ user: sara });
+    await done;
+    expect(auth.currentUser()?.username).toBe('student1');
   });
 
-  it('rejects a wrong password or unknown user', () => {
-    const auth = setup();
-    expect(auth.login('student1', 'wrong')).toBe(false);
-    expect(auth.login('nobody', 'Pass1234')).toBe(false);
+  it('sends the trimmed username and the remember choice', () => {
+    const { auth, server } = setup();
+    void auth.login(' student1 ', 'Pass1234', true);
+    expect(server.expectOne('/api/login').request.body).toEqual({ username: 'student1', password: 'Pass1234', remember: true });
+  });
+
+  it('logs in, shows the server message and keeps the user for pages not yet on the API', async () => {
+    const { auth, server, notify } = setup();
+    const done = auth.login('student1', 'Pass1234');
+    server.expectOne('/api/login').flush({ message: 'Welcome back', user: sara });
+    expect(await done).toBeNull();
+    expect(auth.currentUser()?.role).toBe('student');
+    expect(notify.notice()).toEqual({ kind: 'success', text: 'Welcome back' });
+    expect(TestBed.inject(StorageService).local.get<User[]>(KEYS.users)?.[0].username).toBe('student1');
+  });
+
+  it('returns the server message for a wrong password', async () => {
+    const { auth, server } = setup();
+    const done = auth.login('student1', 'wrong');
+    server.expectOne('/api/login').flush({ message: 'Wrong username or password' }, { status: 401, statusText: 'Unauthorized' });
+    expect(await done).toBe('Wrong username or password');
     expect(auth.isLoggedIn()).toBe(false);
   });
 
-  it('logout clears the session', () => {
-    const auth = setup();
-    auth.login('admin', 'Pass1234');
-    auth.logout();
+  it('returns the first validation error from register', async () => {
+    const { auth, server } = setup();
+    const done = auth.register(newUser);
+    server
+      .expectOne('/api/register')
+      .flush({ errors: { username: ['The username has already been taken.'] } }, { status: 422, statusText: 'Unprocessable' });
+    expect(await done).toBe('The username has already been taken.');
+  });
+
+  it('logs out only when the server agrees', async () => {
+    const { auth, server, notify } = setup();
+    signIn('student1');
+    const failed = auth.logout();
+    server.expectOne('/api/logout').flush(null, { status: 500, statusText: 'Error' });
+    await failed;
+    expect(auth.isLoggedIn()).toBe(true);
+    expect(notify.notice()?.text).toContain('unavailable');
+
+    const done = auth.logout();
+    server.expectOne('/api/logout').flush({ message: 'Logged out' });
+    await done;
     expect(auth.isLoggedIn()).toBe(false);
-    expect(sessionStorage.getItem('sw_session')).toBeNull();
   });
 
-  it('restores the login after a refresh (new service instance)', () => {
-    setup().login('admin', 'Pass1234');
-    TestBed.resetTestingModule();
-    TestBed.configureTestingModule({ providers: [provideRouter([])] });
-    expect(TestBed.inject(AuthService).currentUser()?.username).toBe('admin');
+  it('forgets the user when the server session has ended', async () => {
+    const { auth, server } = setup();
+    spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    signIn('student1');
+    const done = auth.updateProfile({ name: 'X' });
+    server.expectOne('/api/profile').flush({ message: 'Unauthenticated.' }, { status: 401, statusText: 'Unauthorized' });
+    await done;
+    expect(auth.isLoggedIn()).toBe(false);
   });
 
-  it('registers a student, hashes the password, and blocks duplicates', () => {
-    const auth = setup();
-    expect(auth.register(newUser())).toBeNull();
-    expect(auth.login('newbie', 'Secret123')).toBe(true);
-    expect(auth.currentUser()?.role).toBe('student');
-    expect(auth.currentUser()?.password).not.toContain('Secret');
-    expect(auth.register(newUser({ email: 'x@test.dev' }))).toBe('Username already taken');
-    expect(auth.register(newUser({ username: 'other' }))).toBe('Email already registered');
-  });
-
-  it('updates the profile, persists it, and blocks another user\'s email', () => {
-    const auth = setup();
-    auth.login('student1', 'Pass1234');
-    expect(auth.updateProfile({ name: 'Sara Renamed' })).toBeNull();
-    expect(auth.currentUser()?.name).toBe('Sara Renamed');
-    auth.logout();
-    auth.login('student1', 'Pass1234');
-    expect(auth.currentUser()?.name).toBe('Sara Renamed');
-    expect(auth.updateProfile({ email: 'omar@skillswap.test' })).toBe('Email already registered');
-  });
-
-  it('remembers the username in a cookie only when asked', () => {
-    const auth = setup();
-    auth.login('student1', 'Pass1234', true);
-    expect(auth.rememberedUsername()).toBe('student1');
-    auth.login('student1', 'Pass1234', false);
-    expect(auth.rememberedUsername()).toBe('');
+  it('sends the password when deleting the account', async () => {
+    const { auth, server } = setup();
+    signIn('student1');
+    const done = auth.deleteAccount('Pass1234');
+    const call = server.expectOne('/api/profile');
+    expect(call.request.method).toBe('DELETE');
+    expect(call.request.body).toEqual({ password: 'Pass1234' });
+    call.flush({ message: 'Account deleted' });
+    await done;
+    expect(auth.isLoggedIn()).toBe(false);
   });
 });
 
@@ -94,13 +131,14 @@ describe('guards', () => {
   });
 
   it('authGuard lets a logged-in user through', () => {
-    setup().login('student1', 'Pass1234');
+    setup();
+    signIn('student1');
     expect(run(authGuard)).toBe(true);
   });
 
   it('roleGuard allows the right role and sends the wrong role to /forbidden', () => {
-    const auth = setup();
-    auth.login('student1', 'Pass1234');
+    setup();
+    signIn('student1');
     expect(run(roleGuard('student'))).toBe(true);
     expect(target(run(roleGuard('accountant', 'admin')))).toBe('/forbidden');
   });

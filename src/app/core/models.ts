@@ -7,7 +7,7 @@ export interface User {
   name: string;
   email: string;
   picture: string;
-  password: string;
+  password?: string; // only the old mock seed has it; the server never sends passwords
   role: Role;
   card: { holder: string; last4: string; expiry: string };
   preferences: { theme: 'light' | 'dark'; favoriteCategories: Category[]; sound: boolean };

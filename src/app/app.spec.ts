@@ -1,3 +1,4 @@
+import { signIn } from './testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { App } from './app';
@@ -9,7 +10,7 @@ async function render(loginAs?: string) {
   sessionStorage.clear();
   TestBed.configureTestingModule({ imports: [App], providers: [provideRouter([])] });
   TestBed.inject(SeedService).init();
-  if (loginAs) TestBed.inject(AuthService).login(loginAs, 'Pass1234');
+  if (loginAs) signIn(loginAs);
   const fixture = TestBed.createComponent(App);
   await fixture.whenStable();
   return fixture;

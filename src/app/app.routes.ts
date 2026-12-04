@@ -89,5 +89,5 @@ export const routes: Routes = [
     canActivate: [roleGuard('accountant', 'admin')],
   },
 
-  { path: '**', redirectTo: '' },
+  { path: '**', title: 'Page not found', loadComponent: () => import('./shared/not-found/not-found').then((m) => m.NotFound) },
 ];

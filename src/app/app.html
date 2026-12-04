@@ -93,6 +93,13 @@
   </div>
 </header>
 
+@if (notify.notice(); as n) {
+  <div class="notice" [class.bad]="n.kind === 'error'" [attr.role]="n.kind === 'error' ? 'alert' : 'status'">
+    <span>{{ n.text }}</span>
+    <button type="button" aria-label="Dismiss message" (click)="notify.dismiss()">&times;</button>
+  </div>
+}
+
 <main>
   <router-outlet />
 </main>

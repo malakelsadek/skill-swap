@@ -1,3 +1,4 @@
+import { signIn } from '../../testing';
 import { TestBed } from '@angular/core/testing';
 import { AuthService } from './auth.service';
 import { SeedService } from './seed.service';
@@ -49,9 +50,9 @@ describe('SoundService', () => {
   });
 
   it('is silent when the user turned sound off in their profile', () => {
+    signIn('student1');
     const auth = TestBed.inject(AuthService);
-    auth.login('student1', 'Pass1234');
-    auth.updateProfile({ preferences: { ...auth.currentUser()!.preferences, sound: false } });
+    auth.currentUser.update((u) => ({ ...u!, preferences: { ...u!.preferences, sound: false } }));
     TestBed.inject(SoundService).play('click');
     expect(oscillators).toBe(0);
   });

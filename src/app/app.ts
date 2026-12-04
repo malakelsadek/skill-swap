@@ -1,6 +1,7 @@
 import { Component, HostListener, inject, signal } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { AuthService } from './core/services/auth.service';
+import { NotifyService } from './core/services/notify.service';
 import { SoundService } from './core/services/sound.service';
 import { CartService } from './features/student/cart.service';
 import { ChatWidget } from './shared/chat-widget/chat-widget';
@@ -13,6 +14,7 @@ import { ChatWidget } from './shared/chat-widget/chat-widget';
 })
 export class App {
   auth = inject(AuthService);
+  notify = inject(NotifyService);
   sound = inject(SoundService);
   cart = inject(CartService);
   private router = inject(Router);
@@ -27,10 +29,9 @@ export class App {
     if (!target.closest('.profile')) this.profileOpen.set(false); // click elsewhere closes the profile menu
   }
 
-  logout() {
-    this.auth.logout();
+  async logout() {
     this.menuOpen.set(false);
     this.profileOpen.set(false);
-    this.router.navigateByUrl('/');
+    if (!(await this.auth.logout())) this.router.navigateByUrl('/');
   }
 }
