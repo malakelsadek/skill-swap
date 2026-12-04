@@ -35,7 +35,7 @@ export const apiInterceptor: HttpInterceptorFn = (req, next) => {
         void auth.init(); // fetches a fresh security token
       } else if (error.status === 429) {
         notify.error('Too many attempts. Wait a minute and try again.');
-      } else if (error.status === 0 || error.status >= 500) {
+      } else if ((error.status === 0 || error.status >= 500) && !req.url.endsWith('/chat')) {
         notify.error('The server is unavailable. Please try again later.');
       }
       return throwError(() => error);
