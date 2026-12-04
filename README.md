@@ -1,59 +1,79 @@
-# Skillswap
+# SkillSwap
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 21.2.24.
+Online course marketplace by team **GYMM** (Web Programming, Winter 2026). Instructors publish courses, students buy them or subscribe, and accountants and admins run payroll, budget, payouts and refunds.
 
-## Development server
+- **Front end:** Angular 21 (this folder)
+- **Back end:** Laravel 12 REST API with MySQL (`backend/`)
 
-To start a local development server, run:
+## Setup
 
-```bash
-ng serve
-```
+Clone into a **short path** such as `C:\dev\skill-swap`. Deep folders (for example inside OneDrive) break the Composer install on Windows.
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
+You need Node.js, Google Chrome, [XAMPP](https://www.apachefriends.org) (PHP 8.2 and MySQL) and [Composer](https://getcomposer.org). In `C:\xampp\php\php.ini`, remove the `;` in front of `extension=zip`.
 
-## Code scaffolding
-
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
+1. Start **MySQL** in the XAMPP Control Panel and create a database named `skillswap`.
+2. Back end:
 
 ```bash
-ng generate component component-name
+cd backend
+composer install
+cp .env.example .env
+php artisan key:generate
+php artisan migrate --seed
 ```
 
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
+3. Front end, from the project root:
 
 ```bash
-ng generate --help
+npm install
 ```
 
-## Building
+## Run
 
-To build the project run:
+Two terminals:
 
 ```bash
-ng build
+cd backend && php artisan serve
 ```
-
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
-
-## Running unit tests
-
-To execute unit tests with the [Vitest](https://vitest.dev/) test runner, use the following command:
 
 ```bash
-ng test
+npm start
 ```
 
-## Running end-to-end tests
+Open http://localhost:4200. Angular forwards `/api` to the back end on port 8000 (`proxy.conf.json`).
 
-For end-to-end (e2e) testing, run:
+## Demo accounts
 
-```bash
-ng e2e
+`admin`, `accountant`, `student1`, `student2`, `instructor1`, `instructor2`. Password: `Pass1234`.
+
+## Tests
+
+| What | Command |
+|---|---|
+| Angular unit tests (Jasmine/Karma) | `npm test` (or `npm run test:ci` for headless) |
+| Laravel integration tests (PHPUnit) | `cd backend && php artisan test` |
+
+## Chat assistant (optional)
+
+Put a free key from [Google AI Studio](https://aistudio.google.com/apikey) in `backend/.env` as `CHAT_API_KEY=`, then restart `php artisan serve`. The key stays on the server. Without it, the chat says it is unavailable and everything else works.
+
+## Layout
+
+```
+backend/            Laravel: routes/api.php, app/, database/migrations and seeders, tests/
+src/app/core/       services, guards, API interceptor, models
+src/app/features/   one folder per area (auth, profile, admin, courses, instructor, student, accounting)
+src/app/shared/     chat widget and small shared components
 ```
 
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
+## Where data lives
 
-## Additional Resources
+| Data | Where |
+|---|---|
+| Users | MySQL, through the API |
+| Login | server session, HttpOnly cookie |
+| Remember me (username), last category | cookies |
+| Chat history | session storage |
+| Courses, invoices, payments, refunds, payroll, budget | local storage until their pages are moved to the API |
 
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
+Back-end details and how to add endpoints: [backend/README.md](backend/README.md).

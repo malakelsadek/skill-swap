@@ -28,11 +28,12 @@ Demo accounts: `admin`, `accountant`, `student1`, `student2`, `instructor1`, `in
 | POST | /api/logout | logged in |
 | GET, PUT, DELETE | /api/profile | logged in (own account) |
 | GET | /api/users | admin |
+| POST | /api/chat | anyone, rate limited (needs `CHAT_API_KEY` in `.env`) |
 
 ## Adding your endpoints (Members 2-4)
 - Add routes inside the `auth:sanctum` group in `routes/api.php`; limit by role with `->middleware('role:accountant,admin')`.
 - Tables and models already exist. Change the schema with a **new** migration, never by editing an old one.
-- Authentication is a server session cookie (Sanctum SPA mode). Requests that change data need the CSRF token: call `GET /sanctum/csrf-cookie` first; Angular then sends it automatically.
+- Authentication is a server session cookie (Sanctum SPA mode). Requests that change data need the CSRF token: the `/api/init` call at startup provides it and Angular sends it automatically.
 
 ## Running the whole app
 Two terminals: `php artisan serve` in `backend/`, and `npm start` in the project root. Open http://localhost:4200. Angular forwards `/api` to port 8000 (`proxy.conf.json`).

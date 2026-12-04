@@ -28,6 +28,13 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    // Course assistant: any OpenAI-compatible API. Default is Google Gemini's free tier.
+    'chat' => [
+        'key' => env('CHAT_API_KEY'),
+        'url' => env('CHAT_API_URL', 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'),
+        'model' => env('CHAT_MODEL', 'gemini-3.5-flash-lite'),
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),
