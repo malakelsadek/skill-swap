@@ -1,87 +1,57 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { KEYS } from '../../core/config';
-import { Course, Invoice, Refund } from '../../core/models';
-import { StorageService } from '../../core/services/storage.service';
-import { CourseService } from '../courses/course.service'; // same path as in refund.service.ts
-import { BudgetService } from './budget.service';
-import { RefundService } from './refund.service';
+import { RefundRow, RefundService } from './refund.service';
 
-const COURSES = [
-  { id: 1, title: 'UI Design', category: 'Design', price: 100, instructorId: 5 },
-  { id: 2, title: 'Angular', category: 'Programming', price: 50, instructorId: 6 },
-] as unknown as Course[];
+const row = (id: number, status: RefundRow['status']): RefundRow => ({
+  id, invoiceId: id + 4, studentId: 3, studentName: 'Sara Student', reason: 'Changed my mind',
+  status, date: '2026-10-30T10:00:00+00:00', total: 39.99, courses: ['Motion Graphics Basics'],
+});
+const tick = () => new Promise((resolve) => setTimeout(resolve));
 
-const invoice = (id: number, status: Invoice['status']): Invoice => ({
-  id, studentId: 3, status, type: 'course', date: '2026-11-01',
-  items: [{ courseId: 1, price: 100 }, { courseId: 2, price: 50 }], total: 150,
-});
-const refund = (id: number, invoiceId: number, status: Refund['status'] = 'pending'): Refund => ({
-  id, invoiceId, studentId: 3, reason: 'Changed my mind', status, date: '2026-11-02',
-});
+function setup() {
+  TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+  return { svc: TestBed.inject(RefundService), server: TestBed.inject(HttpTestingController) };
+}
 
 describe('RefundService', () => {
-  let svc: RefundService;
-  let budget: BudgetService;
-  let storage: StorageService;
+  afterEach(() => TestBed.inject(HttpTestingController).verify());
 
-  function setup(invoices: Invoice[], refunds: Refund[]) {
-    localStorage.clear();
-    TestBed.resetTestingModule();
-    TestBed.configureTestingModule({
-      providers: [{ provide: CourseService, useValue: { get: (id: number) => COURSES.find((c) => c.id === id) } }],
-    });
-    storage = TestBed.inject(StorageService);
-    storage.local.set(KEYS.invoices, invoices);
-    storage.local.set(KEYS.refunds, refunds);
-    budget = TestBed.inject(BudgetService);
-    svc = TestBed.inject(RefundService);
-  }
-
-  const net = (dept: string) => budget.summary().find((s) => s.department === dept)!.net;
-
-  beforeEach(() => setup([invoice(1, 'paid'), invoice(2, 'pending')], [refund(1, 1), refund(2, 2)]));
-
-  it('approving marks the refund approved and the invoice refunded', () => {
-    expect(svc.approve(1)).toBeNull();
-    expect(svc.refunds().find((r) => r.id === 1)!.status).toBe('approved');
-    expect(storage.local.get<Invoice[]>(KEYS.invoices)!.find((i) => i.id === 1)!.status).toBe('refunded');
-    expect(storage.local.get<Refund[]>(KEYS.refunds)!.find((r) => r.id === 1)!.status).toBe('approved');
-  });
-
-  it('approving adds a refund to the budget of each course department', () => {
-    const design = net('Design');
-    const programming = net('Programming');
-    svc.approve(1);
-    expect(net('Design')).toBe(design - 100);
-    expect(net('Programming')).toBe(programming - 50);
-  });
-
-  it('cannot approve a refund for an invoice that is not paid', () => {
-    expect(svc.approve(2)).toBe('Only paid invoices can be refunded');
-    expect(svc.refunds().find((r) => r.id === 2)!.status).toBe('pending');
-  });
-
-  it('cannot decide the same request twice', () => {
-    svc.approve(1);
-    expect(svc.approve(1)).toBe('This request was already decided');
-    expect(svc.reject(1)).toBe('This request was already decided');
-  });
-
-  it('rejecting leaves the invoice and budget unchanged', () => {
-    const design = net('Design');
-    expect(svc.reject(1)).toBeNull();
-    expect(svc.refunds().find((r) => r.id === 1)!.status).toBe('rejected');
-    expect(storage.local.get<Invoice[]>(KEYS.invoices)!.find((i) => i.id === 1)!.status).toBe('paid');
-    expect(net('Design')).toBe(design);
-  });
-
-  it('reports an unknown request', () => {
-    expect(svc.approve(99)).toBe('Refund request not found');
-  });
-
-  it('counts pending requests', () => {
-    expect(svc.pendingCount()).toBe(2);
-    svc.reject(2);
+  it('loads the requests and counts the pending ones', async () => {
+    const { svc, server } = setup();
+    const done = svc.load();
+    server.expectOne('/api/refunds').flush({ refunds: [row(1, 'pending'), row(2, 'approved')] });
+    await done;
+    expect(svc.rows().length).toBe(2);
     expect(svc.pendingCount()).toBe(1);
+  });
+
+  it('approves on the server and then reloads the list', async () => {
+    const { svc, server } = setup();
+    const done = svc.approve(1);
+    server.expectOne({ method: 'POST', url: '/api/refunds/1/approve' }).flush({ message: 'Refund approved' });
+    await tick();
+    server.expectOne('/api/refunds').flush({ refunds: [row(1, 'approved')] });
+    expect(await done).toBeNull();
+    expect(svc.pendingCount()).toBe(0);
+  });
+
+  it('rejects on the server', async () => {
+    const { svc, server } = setup();
+    const done = svc.reject(1);
+    server.expectOne({ method: 'POST', url: '/api/refunds/1/reject' }).flush({ message: 'Refund rejected' });
+    await tick();
+    server.expectOne('/api/refunds').flush({ refunds: [row(1, 'rejected')] });
+    expect(await done).toBeNull();
+  });
+
+  it('returns the server message and shows the real status when it was already decided', async () => {
+    const { svc, server } = setup();
+    const done = svc.approve(1);
+    server.expectOne('/api/refunds/1/approve').flush({ message: 'This request was already decided' }, { status: 409, statusText: 'Conflict' });
+    await tick();
+    server.expectOne('/api/refunds').flush({ refunds: [row(1, 'approved')] });
+    expect(await done).toBe('This request was already decided');
+    expect(svc.rows()[0].status).toBe('approved');
   });
 });

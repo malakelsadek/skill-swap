@@ -8,7 +8,7 @@ import { BudgetService } from './budget.service';
 
 Chart.register(...registerables);
 
-// Component state (form fields, error) = fields/signals here; shared data = BudgetService.
+// Component state (form fields, error) = fields/signals here; shared data = BudgetService (API).
 @Component({
   selector: 'app-budget',
   imports: [FormsModule, DecimalPipe],
@@ -55,6 +55,7 @@ Chart.register(...registerables);
         <button type="submit">Add</button>
       </form>
       @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
+      @if (svc.loading()) { <p role="status">Loading budget...</p> }
 
       <h2>All entries</h2>
       <div class="table-scroll">
@@ -68,7 +69,7 @@ Chart.register(...registerables);
                 <td data-label="Type">{{ e.type }}</td>
                 <td data-label="Note">{{ e.note }}</td>
                 <td data-label="Amount">{{ e.amount | number }}</td>
-                <td><button type="button" class="danger" (click)="svc.remove(e.id)">Delete</button></td>
+                <td><button type="button" class="danger" (click)="remove(e.id)">Delete</button></td>
               </tr>
             } @empty {
               <tr><td colspan="6">No entries yet.</td></tr>
@@ -110,6 +111,7 @@ export class Budget {
   private chart?: Chart;
 
   constructor() {
+    void this.svc.load().then((error) => this.error.set(error ?? ''));
     effect(() => {
       const el = this.canvas()?.nativeElement;
       const data = this.svc.summary();
@@ -146,9 +148,13 @@ export class Budget {
     };
   }
 
-  protected submit(): void {
-    const error = this.svc.add({ ...this.form });
+  protected async submit(): Promise<void> {
+    const error = await this.svc.add({ ...this.form });
     this.error.set(error ?? '');
     if (!error) this.form = this.emptyForm();
+  }
+
+  protected async remove(id: number): Promise<void> {
+    this.error.set((await this.svc.remove(id)) ?? '');
   }
 }
