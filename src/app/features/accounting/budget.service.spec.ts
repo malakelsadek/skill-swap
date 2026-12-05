@@ -1,60 +1,63 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { KEYS } from '../../core/config';
 import { BudgetEntry } from '../../core/models';
-import { BudgetService, summarize } from './budget.service';
+import { BudgetService, DepartmentSummary } from './budget.service';
 
-const entry = (over: Partial<BudgetEntry>): BudgetEntry => ({
-  id: 1, department: 'Design', type: 'income', amount: 100, date: '2026-11-01', note: 't', ...over,
-});
+const entry: BudgetEntry = { id: 1, department: 'Design', type: 'income', amount: 42000, date: '2026-10-05', note: 'Course sales' };
+const summary: DepartmentSummary[] = [
+  { department: 'Design', income: 42000, expenses: 0, marketing: 0, refunds: 0, net: 42000 },
+  { department: 'Business', income: 0, expenses: 0, marketing: 0, refunds: 0, net: 0 },
+  { department: 'Programming', income: 0, expenses: 0, marketing: 0, refunds: 0, net: 0 },
+];
+const tick = () => new Promise((resolve) => setTimeout(resolve));
 
-describe('summarize', () => {
-  it('groups by department and computes net', () => {
-    const result = summarize([
-      entry({ id: 1, type: 'income', amount: 1000 }),
-      entry({ id: 2, type: 'expense', amount: 200 }),
-      entry({ id: 3, type: 'marketing', amount: 100 }),
-      entry({ id: 4, type: 'refund', amount: 50 }),
-      entry({ id: 5, department: 'Business', type: 'income', amount: 500 }),
-    ]);
-    const design = result.find((r) => r.department === 'Design')!;
-    expect(design).toEqual(jasmine.objectContaining({ income: 1000, expenses: 200, marketing: 100, refunds: 50, net: 650 }));
-    expect(result.find((r) => r.department === 'Business')!.net).toBe(500);
-    expect(result.find((r) => r.department === 'Programming')!.net).toBe(0);
-  });
-});
+function setup() {
+  TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+  return { svc: TestBed.inject(BudgetService), server: TestBed.inject(HttpTestingController) };
+}
 
 describe('BudgetService', () => {
-  let svc: BudgetService;
+  afterEach(() => TestBed.inject(HttpTestingController).verify());
 
-  beforeEach(() => {
-    localStorage.clear();
-    TestBed.resetTestingModule();
-    TestBed.configureTestingModule({});
-    svc = TestBed.inject(BudgetService);
+  it('loads the entries and the summary the server calculated', async () => {
+    const { svc, server } = setup();
+    const done = svc.load();
+    server.expectOne('/api/budget').flush({ entries: [entry], summary });
+    expect(await done).toBeNull();
+    expect(svc.entries().length).toBe(1);
+    expect(svc.summary()[0].net).toBe(42000);
+    expect(svc.loading()).toBeFalse();
   });
 
-  it('adds and removes entries and persists them', () => {
-    const before = svc.entries().length;
-    expect(svc.add({ department: 'Design', type: 'income', amount: 10, date: '2026-11-01', note: 'x' })).toBeNull();
-    expect(svc.entries().length).toBe(before + 1);
-    expect(JSON.parse(localStorage.getItem(KEYS.budget)!).length).toBe(before + 1);
-
-    const added = svc.entries()[svc.entries().length - 1];
-    svc.remove(added.id);
-    expect(svc.entries().length).toBe(before);
+  it('adds an entry and then reloads, so the chart gets the new summary', async () => {
+    const { svc, server } = setup();
+    const done = svc.add({ department: 'Design', type: 'expense', amount: 500, date: '2026-11-01', note: 'Ads' });
+    const post = server.expectOne({ method: 'POST', url: '/api/budget/entries' });
+    expect(post.request.body.amount).toBe(500);
+    post.flush({ message: 'Budget entry added' });
+    await tick();
+    server.expectOne('/api/budget').flush({ entries: [entry], summary });
+    expect(await done).toBeNull();
   });
 
-  it('rejects an empty note or a non-positive amount', () => {
-    const before = svc.entries().length;
-    expect(svc.add({ department: 'Design', type: 'income', amount: 0, date: '2026-11-01', note: 'x' })).toBeTruthy();
-    expect(svc.add({ department: 'Design', type: 'income', amount: 10, date: '2026-11-01', note: ' ' })).toBeTruthy();
-    expect(svc.entries().length).toBe(before);
+  it('returns the server message and does not reload when the entry is invalid', async () => {
+    const { svc, server } = setup();
+    const done = svc.add({ department: 'Design', type: 'income', amount: 0, date: '2026-11-01', note: 'x' });
+    server.expectOne('/api/budget/entries').flush(
+      { message: 'The amount field must be greater than 0.', errors: { amount: ['The amount field must be greater than 0.'] } },
+      { status: 422, statusText: 'Unprocessable' },
+    );
+    expect(await done).toBe('The amount field must be greater than 0.');
   });
 
-  it('addRefund lowers the department net', () => {
-    const net = () => svc.summary().find((s) => s.department === 'Programming')!.net;
-    const before = net();
-    svc.addRefund('Programming', 400);
-    expect(net()).toBe(before - 400);
+  it('deletes an entry and then reloads', async () => {
+    const { svc, server } = setup();
+    const done = svc.remove(1);
+    server.expectOne({ method: 'DELETE', url: '/api/budget/entries/1' }).flush({ message: 'Budget entry deleted' });
+    await tick();
+    server.expectOne('/api/budget').flush({ entries: [], summary });
+    expect(await done).toBeNull();
+    expect(svc.entries().length).toBe(0);
   });
 });

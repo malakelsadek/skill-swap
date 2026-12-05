@@ -12,6 +12,10 @@ use App\Http\Controllers\ChatController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\UserController;
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\BudgetController;
+use App\Http\Controllers\PayoutController;
+use App\Http\Controllers\RefundController;
+use App\Http\Controllers\StaffController;
 
 // Public
 Route::get('/init', [AuthController::class, 'init']);
@@ -48,4 +52,23 @@ Route::middleware('auth:sanctum')->group(function () {
     });
     // Students read their own invoices; accountants and admins read all of them.
     Route::get('/invoices', [InvoiceController::class, 'index'])->middleware('role:student,accountant,admin');
+        // Member 4: accounting (accountant and admin only)
+    Route::middleware('role:accountant,admin')->group(function () {
+        Route::get('/staff', [StaffController::class, 'index']);
+        Route::post('/staff', [StaffController::class, 'store']);
+        Route::put('/staff/{staff}', [StaffController::class, 'update']);
+        Route::delete('/staff/{staff}', [StaffController::class, 'destroy']);
+        Route::get('/payroll/report', [StaffController::class, 'report']);
+
+        Route::get('/budget', [BudgetController::class, 'index']);
+        Route::post('/budget/entries', [BudgetController::class, 'store']);
+        Route::delete('/budget/entries/{budgetEntry}', [BudgetController::class, 'destroy']);
+
+        Route::get('/payouts', [PayoutController::class, 'index']);
+
+        Route::get('/refunds', [RefundController::class, 'index']);
+        Route::post('/refunds/{refund}/approve', [RefundController::class, 'approve']);
+        Route::post('/refunds/{refund}/reject', [RefundController::class, 'reject']);
+    });
+
 });
