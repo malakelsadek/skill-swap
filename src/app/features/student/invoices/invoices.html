@@ -1,15 +1,19 @@
 <div class="container invoices">
   <h1 class="invoices__title">{{ isStudent ? 'My Invoices' : 'All Invoices' }}</h1>
 
-  @if (paymentMessage) {
-    <p class="invoices__message" role="status">{{ paymentMessage }}</p>
+  @if (paymentMessage()) {
+    <p class="invoices__message" role="status">{{ paymentMessage() }}</p>
   }
 
-  @if (refundMessage) {
-    <p class="invoices__message" role="status">{{ refundMessage }}</p>
+  @if (refundMessage()) {
+    <p class="invoices__message" role="status">{{ refundMessage() }}</p>
   }
 
-  @if (invoices.length > 0) {
+  @if (loadError()) {
+    <p class="invoices__message" role="alert">{{ loadError() }}</p>
+  }
+
+  @if (invoices().length > 0) {
     <div class="card table-wrap">
       <table class="invoices__table">
         <thead>
@@ -30,12 +34,12 @@
         </thead>
 
         <tbody>
-          @for (invoice of invoices; track invoice.id) {
+          @for (invoice of invoices(); track invoice.id) {
             <tr>
               <td>{{ invoice.id }}</td>
               <td>{{ formatDate(invoice.date) }}</td>
               @if (!isStudent) {
-                <td>Student #{{ invoice.studentId }}</td>
+                <td>{{ invoice.studentName ?? 'Student #' + invoice.studentId }}</td>
               }
               <td>{{ invoice.type === 'course' ? 'Course Purchase' : 'Subscription' }}</td>
               <td>${{ invoice.total.toFixed(2) }}</td>
@@ -49,12 +53,12 @@
                   {{ invoice.status }}
                 </span>
               </td>
-              <td class="invoices__refund-status">{{ refundFor(invoice.id)?.status ?? '-' }}</td>
+              <td class="invoices__refund-status">{{ invoice.refundStatus ?? '-' }}</td>
               @if (isStudent) {
                 <td>
                   <div class="invoices__actions">
                     @if (invoice.status === 'pending') {
-                      <button class="btn invoices__action-button" (click)="payNow(invoice.id)">
+                      <button class="btn invoices__action-button" [disabled]="busy()" (click)="payNow(invoice.id)">
                         Pay Now
                       </button>
                     }
@@ -69,7 +73,7 @@
               }
             </tr>
 
-            @if (refundOpenId === invoice.id) {
+            @if (refundOpenId() === invoice.id) {
               <tr class="invoices__refund-row">
                 <td colspan="7">
                   <label [attr.for]="'refund-reason-' + invoice.id">Why do you want a refund?</label>
@@ -81,7 +85,7 @@
                     placeholder="Enter your reason"
                   />
                   <div class="invoices__actions">
-                    <button class="btn invoices__action-button" (click)="submitRefund(invoice.id, reason)">
+                    <button class="btn invoices__action-button" [disabled]="busy()" (click)="submitRefund(invoice.id, reason)">
                       Send Request
                     </button>
                     <button class="btn secondary invoices__action-button" (click)="closeRefund()">

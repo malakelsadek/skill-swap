@@ -1,7 +1,7 @@
 import { Component, inject, signal } from '@angular/core';
 import { RouterLink, ActivatedRoute } from '@angular/router';
 import { CartService } from '../cart.service';
-import { InvoiceService } from '../invoice.service';
+import { PurchaseService } from '../purchase.service';
 import { AuthService } from '../../../core/services/auth.service';
 import { SUBSCRIPTION_PRICE } from '../../../core/config';
 import { Invoice } from '../../../core/models';
@@ -15,7 +15,7 @@ import { Invoice } from '../../../core/models';
 })
 export class Checkout {
   private cartService = inject(CartService);
-  private invoiceService = inject(InvoiceService);
+  private purchases = inject(PurchaseService);
   private authService = inject(AuthService);
   private route = inject(ActivatedRoute);
 
@@ -23,58 +23,57 @@ export class Checkout {
   total = this.cartService.total;
 
   isSubscription = this.route.snapshot.queryParamMap.get('plan') === 'subscription';
-  subscriptionPrice = SUBSCRIPTION_PRICE;
+  subscriptionPrice = signal(SUBSCRIPTION_PRICE); // replaced by the server's price as soon as it arrives
 
   message = signal('');
+  busy = signal(false); // true while the server works: stops a double click from sending two orders
 
   // Set after the order is placed: the invoice, and whether it was paid or left pending
   result = signal<{ invoice: Invoice; paid: boolean } | null>(null);
 
   constructor() {
-    this.cartService.refresh(); // pick up courses added from the course page
+    void this.cartService.refresh(); // pick up courses added from the course page
+    if (this.isSubscription) void this.loadPrice();
   }
 
-  payNow(): void {
-    this.placeOrder(true);
+  payNow(): Promise<void> {
+    return this.placeOrder(true);
   }
 
-  payLater(): void {
-    this.placeOrder(false);
+  payLater(): Promise<void> {
+    return this.placeOrder(false);
   }
 
-  private placeOrder(payNow: boolean): void {
-    const student = this.authService.currentUser();
+  private async loadPrice(): Promise<void> {
+    const { data } = await this.purchases.subscription();
+    if (data) this.subscriptionPrice.set(data.price);
+  }
 
-    if (!student) {
+  private async placeOrder(payNow: boolean): Promise<void> {
+    if (this.busy()) return;
+
+    if (!this.authService.currentUser()) {
       this.message.set('Please log in before checkout.');
       return;
     }
 
-    this.message.set('');
-    let invoice: Invoice | null;
-
-    if (this.isSubscription) {
-      invoice = this.invoiceService.checkoutSubscription(student.id);
-    } else {
-      const courses = this.cart();
-
-      if (courses.length === 0) {
-        this.message.set('Your cart is empty.');
-        return;
-      }
-
-      invoice = this.invoiceService.checkoutCourses(student.id, courses);
-
-      if (!invoice) {
-        this.message.set('You already own one of these courses. Remove it from your cart and try again.');
-        return;
-      }
-
-      this.cartService.clear(); // the items now live on the invoice
+    if (!this.isSubscription && this.cart().length === 0) {
+      this.message.set('Your cart is empty.');
+      return;
     }
 
-    // Mock payment: "Pay now" marks the invoice paid straight away, "Pay later" leaves it pending
-    const paid = payNow && this.invoiceService.markPaid(invoice.id, student.id) !== null;
-    this.result.set({ invoice, paid });
+    this.message.set('');
+    this.busy.set(true);
+    // The server reads the cart and the prices itself: only "pay now or later" is sent.
+    const outcome = this.isSubscription ? await this.purchases.subscribe(payNow) : await this.purchases.checkout(payNow);
+    this.busy.set(false);
+
+    if (outcome.error !== undefined) {
+      this.message.set(outcome.error);
+      return;
+    }
+
+    if (!this.isSubscription) await this.cartService.refresh(); // the server emptied the cart: the items now live on the invoice
+    this.result.set({ invoice: outcome.data, paid: outcome.data.status === 'paid' });
   }
 }

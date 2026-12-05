@@ -4,15 +4,15 @@ import { signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Checkout } from './checkout';
 import { CartService } from '../cart.service';
-import { InvoiceService } from '../invoice.service';
+import { PurchaseService } from '../purchase.service';
 import { AuthService } from '../../../core/services/auth.service';
 import { SUBSCRIPTION_PRICE } from '../../../core/config';
-import { Course, Invoice } from '../../../core/models';
+import { Invoice } from '../../../core/models';
 
 describe('Checkout', () => {
   let plan: string | null;
 
-  const course = { id: 1, title: 'Angular Basics', price: 25 } as Course;
+  const course = { id: 1, title: 'Angular Basics', category: 'Programming', price: 25 };
 
   const courseInvoice: Invoice = {
     id: 7,
@@ -25,16 +25,15 @@ describe('Checkout', () => {
   };
 
   const cartServiceMock = {
-    cart: signal<Course[]>([]),
+    cart: signal<(typeof course)[]>([]),
     total: signal(0),
-    clear: jasmine.createSpy(),
     refresh: jasmine.createSpy()
   };
 
-  const invoiceServiceMock = {
-    checkoutCourses: jasmine.createSpy(),
-    checkoutSubscription: jasmine.createSpy(),
-    markPaid: jasmine.createSpy()
+  const purchaseMock = {
+    checkout: jasmine.createSpy(),
+    subscribe: jasmine.createSpy(),
+    subscription: jasmine.createSpy()
   };
 
   const authServiceMock = {
@@ -45,6 +44,11 @@ describe('Checkout', () => {
     navigate: jasmine.createSpy()
   };
 
+  /** The server's answer: the invoice is paid when the student chose Pay Now. */
+  const answer = (type: Invoice['type']) => async (pay: boolean) => ({
+    data: { ...courseInvoice, type, items: type === 'course' ? courseInvoice.items : [], status: pay ? 'paid' : 'pending' } as Invoice
+  });
+
   function create() {
     const fixture = TestBed.createComponent(Checkout);
     fixture.detectChanges();
@@ -53,25 +57,21 @@ describe('Checkout', () => {
 
   beforeEach(async () => {
     plan = null;
-    resetSpies(cartServiceMock, invoiceServiceMock, routerMock);
+    resetSpies(cartServiceMock, purchaseMock, routerMock);
 
     cartServiceMock.cart.set([course]);
     cartServiceMock.total.set(25);
+    cartServiceMock.refresh.and.resolveTo(undefined);
     authServiceMock.currentUser.set({ id: 3 });
-    invoiceServiceMock.checkoutCourses.and.returnValue(courseInvoice);
-    invoiceServiceMock.checkoutSubscription.and.returnValue({
-      ...courseInvoice,
-      items: [],
-      total: SUBSCRIPTION_PRICE,
-      type: 'subscription'
-    });
-    invoiceServiceMock.markPaid.and.returnValue({ id: 1 });
+    purchaseMock.checkout.and.callFake(answer('course'));
+    purchaseMock.subscribe.and.callFake(answer('subscription'));
+    purchaseMock.subscription.and.resolveTo({ data: { price: SUBSCRIPTION_PRICE, subscription: null } });
 
     await TestBed.configureTestingModule({
       imports: [Checkout],
       providers: [
         { provide: CartService, useValue: cartServiceMock },
-        { provide: InvoiceService, useValue: invoiceServiceMock },
+        { provide: PurchaseService, useValue: purchaseMock },
         { provide: AuthService, useValue: authServiceMock },
         { provide: Router, useValue: routerMock },
         {
@@ -95,75 +95,98 @@ describe('Checkout', () => {
     expect(cartServiceMock.refresh).toHaveBeenCalled();
   });
 
-  it('Pay Now: creates the invoice, marks it paid and clears the cart', () => {
+  it('Pay Now: asks the server to create and pay the invoice, then reloads the emptied cart', async () => {
     const { fixture, component } = create();
+    cartServiceMock.refresh.calls.reset();
 
-    component.payNow();
+    await component.payNow();
     fixture.detectChanges();
 
-    expect(invoiceServiceMock.checkoutCourses).toHaveBeenCalledWith(3, [course]);
-    expect(invoiceServiceMock.markPaid).toHaveBeenCalledWith(7, 3);
-    expect(cartServiceMock.clear).toHaveBeenCalled();
+    expect(purchaseMock.checkout).toHaveBeenCalledOnceWith(true); // only "pay now": no prices are sent
+    expect(cartServiceMock.refresh).toHaveBeenCalled();
     expect(component.result()?.paid).toBe(true);
     expect(fixture.nativeElement.textContent).toContain('Payment successful');
   });
 
-  it('Pay Later: creates the invoice but leaves it pending', () => {
+  it('Pay Later: creates the invoice but leaves it pending', async () => {
     const { fixture, component } = create();
 
-    component.payLater();
+    await component.payLater();
     fixture.detectChanges();
 
-    expect(invoiceServiceMock.checkoutCourses).toHaveBeenCalled();
-    expect(invoiceServiceMock.markPaid).not.toHaveBeenCalled();
-    expect(cartServiceMock.clear).toHaveBeenCalled();
+    expect(purchaseMock.checkout).toHaveBeenCalledOnceWith(false);
     expect(component.result()?.paid).toBe(false);
     expect(fixture.nativeElement.textContent).toContain('Invoice created');
   });
 
-  it('should show a message and keep the cart if a course is already owned', () => {
-    invoiceServiceMock.checkoutCourses.and.returnValue(null);
+  it('should show the server message and keep the cart if the order is refused', async () => {
+    purchaseMock.checkout.and.resolveTo({ error: 'You already own "Angular Basics"' });
     const { component } = create();
+    cartServiceMock.refresh.calls.reset();
 
-    component.payNow();
+    await component.payNow();
 
-    expect(component.message()).toContain('already own');
-    expect(cartServiceMock.clear).not.toHaveBeenCalled();
-    expect(invoiceServiceMock.markPaid).not.toHaveBeenCalled();
+    expect(component.message()).toBe('You already own "Angular Basics"');
+    expect(cartServiceMock.refresh).not.toHaveBeenCalled();
     expect(component.result()).toBeNull();
+    expect(component.busy()).toBe(false); // the buttons work again
   });
 
-  it('should not check out an empty cart', () => {
+  it('should not check out an empty cart', async () => {
     cartServiceMock.cart.set([]);
     const { component } = create();
 
-    component.payNow();
+    await component.payNow();
 
     expect(component.message()).toBe('Your cart is empty.');
-    expect(invoiceServiceMock.checkoutCourses).not.toHaveBeenCalled();
+    expect(purchaseMock.checkout).not.toHaveBeenCalled();
   });
 
-  it('should ask the user to log in if nobody is logged in', () => {
+  it('should ask the user to log in if nobody is logged in', async () => {
     authServiceMock.currentUser.set(null);
     const { component } = create();
 
-    component.payNow();
+    await component.payNow();
 
     expect(component.message()).toBe('Please log in before checkout.');
-    expect(invoiceServiceMock.checkoutCourses).not.toHaveBeenCalled();
+    expect(purchaseMock.checkout).not.toHaveBeenCalled();
   });
 
-  it('subscription: creates a subscription invoice, pays it and keeps the cart', () => {
-    plan = 'subscription';
+  it('a double click sends only one order', async () => {
     const { component } = create();
 
-    component.payNow();
+    const first = component.payNow();
+    const second = component.payNow(); // the first one is still waiting for the server
+    await Promise.all([first, second]);
+
+    expect(purchaseMock.checkout).toHaveBeenCalledTimes(1);
+  });
+
+  it('subscription: subscribes through the server, uses its price and keeps the cart', async () => {
+    plan = 'subscription';
+    purchaseMock.subscription.and.resolveTo({ data: { price: 24.5, subscription: null } });
+    const { component } = create();
+    await Promise.resolve(); // the price answer arrives
+    cartServiceMock.refresh.calls.reset();
+
+    await component.payNow();
 
     expect(component.isSubscription).toBe(true);
-    expect(invoiceServiceMock.checkoutSubscription).toHaveBeenCalledWith(3);
-    expect(invoiceServiceMock.checkoutCourses).not.toHaveBeenCalled();
-    expect(invoiceServiceMock.markPaid).toHaveBeenCalledWith(7, 3);
-    expect(cartServiceMock.clear).not.toHaveBeenCalled();
+    expect(component.subscriptionPrice()).toBe(24.5);
+    expect(purchaseMock.subscribe).toHaveBeenCalledOnceWith(true);
+    expect(purchaseMock.checkout).not.toHaveBeenCalled();
+    expect(cartServiceMock.refresh).not.toHaveBeenCalled();
     expect(component.result()?.paid).toBe(true);
+  });
+
+  it('subscription: shows the server message when the student is already subscribed', async () => {
+    plan = 'subscription';
+    purchaseMock.subscribe.and.resolveTo({ error: 'You already have an active subscription' });
+    const { component } = create();
+
+    await component.payNow();
+
+    expect(component.message()).toBe('You already have an active subscription');
+    expect(component.result()).toBeNull();
   });
 });
