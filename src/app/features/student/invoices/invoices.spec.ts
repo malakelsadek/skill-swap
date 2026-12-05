@@ -2,7 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 
 import { Invoices } from './invoices';
-import { InvoiceService } from '../invoice.service';
+import { InvoiceRow, PurchaseService } from '../purchase.service';
 import { AuthService } from '../../../core/services/auth.service';
 import { resetSpies } from '../../../testing';
 
@@ -10,217 +10,200 @@ describe('Invoices', () => {
   let component: Invoices;
   let fixture: ComponentFixture<Invoices>;
 
-  const currentUser = signal<any>({
-    id: 3,
-    role: 'student'
+  const currentUser = signal<{ id: number; role: string } | null>({ id: 3, role: 'student' });
+
+  const row = (id: number, status: InvoiceRow['status'], refundStatus: InvoiceRow['refundStatus'] = null): InvoiceRow => ({
+    id,
+    studentId: 3,
+    studentName: 'Sara Student',
+    items: [{ courseId: 1, price: 25 }],
+    total: 25,
+    date: '2026-11-10T12:00:00+00:00',
+    status,
+    type: 'course',
+    refundStatus
   });
 
-  const invoiceServiceMock = {
-    getStudentInvoices: jasmine.createSpy().and.callFake(() => []),
-    getAllInvoices: jasmine.createSpy().and.callFake(() => []),
-    getStudentRefunds: jasmine.createSpy().and.callFake(() => []),
-    getAllRefunds: jasmine.createSpy().and.callFake(() => []),
-    requestRefund: jasmine.createSpy(),
-    markPaid: jasmine.createSpy()
+  const purchaseMock = {
+    invoices: jasmine.createSpy(),
+    payInvoice: jasmine.createSpy(),
+    requestRefund: jasmine.createSpy()
   };
 
-  const authServiceMock = {
-    currentUser
-  };
+  /** Starts the page and waits until the invoice list has arrived. */
+  async function create(): Promise<void> {
+    fixture = TestBed.createComponent(Invoices);
+    component = fixture.componentInstance;
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  const text = () => fixture.nativeElement.textContent as string;
+  const buttons = () => Array.from<HTMLButtonElement>(fixture.nativeElement.querySelectorAll('button')).map((b) => b.textContent!.trim());
 
   beforeEach(async () => {
     currentUser.set({ id: 3, role: 'student' });
-    resetSpies(invoiceServiceMock);
+    resetSpies(purchaseMock);
+    purchaseMock.invoices.and.resolveTo({ data: [row(7, 'pending'), row(5, 'paid', 'pending'), row(1, 'paid')] });
+    purchaseMock.payInvoice.and.resolveTo({ data: row(7, 'paid') });
+    purchaseMock.requestRefund.and.resolveTo({ data: { id: 9 } });
 
     await TestBed.configureTestingModule({
       imports: [Invoices],
       providers: [
-        { provide: InvoiceService, useValue: invoiceServiceMock },
-        { provide: AuthService, useValue: authServiceMock }
+        { provide: PurchaseService, useValue: purchaseMock },
+        { provide: AuthService, useValue: { currentUser } }
       ]
     }).compileComponents();
-
-    fixture = TestBed.createComponent(Invoices);
-    component = fixture.componentInstance;
-    fixture.detectChanges();
   });
 
-  it('should create', () => {
+  it('should create and load the invoices from the server', async () => {
+    await create();
+
     expect(component).toBeTruthy();
+    expect(purchaseMock.invoices).toHaveBeenCalledTimes(1);
+    expect(component.invoices().map((i) => i.id)).toEqual([7, 5, 1]);
   });
 
-  it('should load the current student invoices and refunds', () => {
-    expect(invoiceServiceMock.getStudentInvoices).toHaveBeenCalledWith(3);
-    expect(invoiceServiceMock.getStudentRefunds).toHaveBeenCalledWith(3);
+  it('should show the status of the latest refund request on each invoice', async () => {
+    await create();
+
+    expect(text()).toContain('pending'); // invoice 5 has a pending request
+    expect(text()).toContain('My Invoices');
   });
 
-  it('should load all invoices for an accountant', () => {
+  it('should show the student name to staff', async () => {
     currentUser.set({ id: 2, role: 'accountant' });
+    await create();
 
-    component.loadInvoices();
-
-    expect(invoiceServiceMock.getAllInvoices).toHaveBeenCalled();
+    expect(text()).toContain('All Invoices');
+    expect(text()).toContain('Sara Student');
+    expect(buttons()).not.toContain('Pay Now'); // staff cannot pay or request refunds
+    expect(buttons()).not.toContain('Request Refund');
   });
 
-  it('should load all invoices for an admin', () => {
-    currentUser.set({ id: 1, role: 'admin' });
+  it('should offer Pay Now only on pending invoices and Request Refund only where allowed', async () => {
+    await create();
 
-    component.loadInvoices();
-
-    expect(invoiceServiceMock.getAllInvoices).toHaveBeenCalled();
+    expect(buttons().filter((b) => b === 'Pay Now').length).toBe(1); // invoice 7
+    expect(buttons().filter((b) => b === 'Request Refund').length).toBe(1); // invoice 1: invoice 5 already has a request
   });
 
-  it('should return an empty list when no user is logged in', () => {
+  it('should not ask the server when nobody is logged in', async () => {
     currentUser.set(null);
+    await create();
 
-    component.loadInvoices();
-
-    expect(component.invoices).toEqual([]);
-    expect(component.refunds).toEqual([]);
+    expect(component.invoices()).toEqual([]);
+    expect(purchaseMock.invoices).not.toHaveBeenCalled();
   });
 
-  it('should find a refund request for an invoice', () => {
-    const refund = {
-      id: 1,
-      invoiceId: 5,
-      studentId: 3,
-      reason: 'Incorrect course',
-      status: 'pending',
-      date: '2026-11-10T12:00:00.000Z'
-    } as any;
+  it('should show the server message if the invoices cannot be loaded', async () => {
+    purchaseMock.invoices.and.resolveTo({ error: 'The server is unavailable. Please try again later.' });
+    await create();
 
-    component.refunds = [refund];
-
-    expect(component.refundFor(5)).toBe(refund);
-    expect(component.refundFor(10)).toBeUndefined();
+    expect(component.invoices()).toEqual([]);
+    expect(text()).toContain('The server is unavailable');
   });
 
-  it('should submit a refund request', () => {
-    const refund = {
-      id: 1,
-      invoiceId: 5,
-      studentId: 3,
-      reason: 'Incorrect course',
-      status: 'pending' as const,
-      date: '2026-11-10T12:00:00.000Z'
-    };
+  it('should only allow a refund request on paid invoices without an open request', async () => {
+    await create();
 
-    invoiceServiceMock.requestRefund.and.returnValue(refund);
-
-    const reasonInput = {
-      value: '  Incorrect course  '
-    } as HTMLInputElement;
-
-    component.submitRefund(5, reasonInput);
-
-    expect(invoiceServiceMock.requestRefund).toHaveBeenCalledWith(
-      5,
-      3,
-      'Incorrect course'
-    );
-    expect(component.refunds).toContain(refund);
-    expect(component.refundMessage).toBe(
-      'Your refund request has been submitted.'
-    );
-    expect(reasonInput.value).toBe('');
+    expect(component.canRequestRefund(row(5, 'pending'))).toBe(false);
+    expect(component.canRequestRefund(row(5, 'refunded'))).toBe(false);
+    expect(component.canRequestRefund(row(5, 'paid'))).toBe(true);
+    expect(component.canRequestRefund(row(5, 'paid', 'pending'))).toBe(false);
+    expect(component.canRequestRefund(row(5, 'paid', 'approved'))).toBe(false);
+    expect(component.canRequestRefund(row(5, 'paid', 'rejected'))).toBe(true); // may ask again
   });
 
-  it('should reject an empty refund reason', () => {
-    const reasonInput = {
-      value: '   '
-    } as HTMLInputElement;
+  it('should open and close the refund form', async () => {
+    await create();
 
-    component.submitRefund(5, reasonInput);
-
-    expect(invoiceServiceMock.requestRefund).not.toHaveBeenCalled();
-    expect(component.refundMessage).toBe(
-      'Please enter a reason for your refund request.'
-    );
-  });
-
-  it('should load all refunds for staff', () => {
-    currentUser.set({ id: 2, role: 'accountant' });
-
-    component.loadInvoices();
-
-    expect(invoiceServiceMock.getAllRefunds).toHaveBeenCalled();
-  });
-
-  it('should show the LATEST refund request when there are several', () => {
-    const rejected = { id: 1, invoiceId: 5, status: 'rejected' } as any;
-    const pending = { id: 2, invoiceId: 5, status: 'pending' } as any;
-
-    component.refunds = [rejected, pending];
-
-    expect(component.refundFor(5)).toBe(pending);
-  });
-
-  it('should only allow a refund request on paid invoices without an open request', () => {
-    const paid = { id: 5, status: 'paid' } as any;
-
-    expect(component.canRequestRefund({ id: 5, status: 'pending' } as any)).toBe(false);
-    expect(component.canRequestRefund({ id: 5, status: 'refunded' } as any)).toBe(false);
-    expect(component.canRequestRefund(paid)).toBe(true);
-
-    component.refunds = [{ id: 1, invoiceId: 5, status: 'pending' } as any];
-    expect(component.canRequestRefund(paid)).toBe(false);
-
-    component.refunds = [{ id: 1, invoiceId: 5, status: 'approved' } as any];
-    expect(component.canRequestRefund(paid)).toBe(false);
-
-    component.refunds = [{ id: 1, invoiceId: 5, status: 'rejected' } as any];
-    expect(component.canRequestRefund(paid)).toBe(true);
-  });
-
-  it('should open and close the refund form', () => {
     component.openRefund(5);
-    expect(component.refundOpenId).toBe(5);
+    expect(component.refundOpenId()).toBe(5);
 
     component.closeRefund();
-    expect(component.refundOpenId).toBeNull();
+    expect(component.refundOpenId()).toBeNull();
   });
 
-  it('should close the refund form after a successful request', () => {
-    invoiceServiceMock.requestRefund.and.returnValue({ id: 1, invoiceId: 5 });
-    component.openRefund(5);
+  it('should submit a refund request, close the form and reload the list', async () => {
+    await create();
+    component.openRefund(1);
+    purchaseMock.invoices.calls.reset();
+    const reasonInput = { value: '  Incorrect course  ' } as HTMLInputElement;
 
-    component.submitRefund(5, { value: 'Wrong course' } as HTMLInputElement);
+    await component.submitRefund(1, reasonInput);
 
-    expect(component.refundOpenId).toBeNull();
+    expect(purchaseMock.requestRefund).toHaveBeenCalledOnceWith(1, 'Incorrect course');
+    expect(component.refundMessage()).toBe('Your refund request has been submitted.');
+    expect(component.refundOpenId()).toBeNull();
+    expect(reasonInput.value).toBe('');
+    expect(purchaseMock.invoices).toHaveBeenCalledTimes(1);
   });
 
-  it('should pay a pending invoice and reload the list', () => {
-    invoiceServiceMock.markPaid.and.returnValue({ id: 1 });
-    invoiceServiceMock.getStudentInvoices.calls.reset();
+  it('should reject an empty refund reason without asking the server', async () => {
+    await create();
 
-    component.payNow(7);
+    await component.submitRefund(1, { value: '   ' } as HTMLInputElement);
 
-    expect(invoiceServiceMock.markPaid).toHaveBeenCalledWith(7, 3);
-    expect(component.paymentMessage).toBe('Invoice #7 paid. Thank you!');
-    expect(invoiceServiceMock.getStudentInvoices).toHaveBeenCalledWith(3);
+    expect(purchaseMock.requestRefund).not.toHaveBeenCalled();
+    expect(component.refundMessage()).toBe('Please enter a reason for your refund request.');
   });
 
-  it('should show a message when paying fails', () => {
-    invoiceServiceMock.markPaid.and.returnValue(null);
+  it('should show the server message and keep the form open when a refund request is refused', async () => {
+    purchaseMock.requestRefund.and.resolveTo({ error: 'A refund was already requested for this invoice' });
+    await create();
+    component.openRefund(1);
 
-    component.payNow(7);
+    await component.submitRefund(1, { value: 'Wrong course' } as HTMLInputElement);
 
-    expect(component.paymentMessage).toBe('Unable to pay this invoice.');
+    expect(component.refundMessage()).toBe('A refund was already requested for this invoice');
+    expect(component.refundOpenId()).toBe(1);
   });
 
-  it('should not let staff pay invoices', () => {
+  it('should pay a pending invoice and reload the list', async () => {
+    await create();
+    purchaseMock.invoices.calls.reset();
+
+    await component.payNow(7);
+
+    expect(purchaseMock.payInvoice).toHaveBeenCalledOnceWith(7);
+    expect(component.paymentMessage()).toBe('Invoice #7 paid. Thank you!');
+    expect(purchaseMock.invoices).toHaveBeenCalledTimes(1);
+  });
+
+  it('should show the server message when paying fails', async () => {
+    purchaseMock.payInvoice.and.resolveTo({ error: 'This invoice is not waiting for payment' });
+    await create();
+
+    await component.payNow(7);
+
+    expect(component.paymentMessage()).toBe('This invoice is not waiting for payment');
+  });
+
+  it('a double click on Pay Now pays once', async () => {
+    await create();
+
+    await Promise.all([component.payNow(7), component.payNow(7)]);
+
+    expect(purchaseMock.payInvoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('should not let staff pay invoices or request refunds', async () => {
     currentUser.set({ id: 2, role: 'accountant' });
+    await create();
 
-    component.payNow(7);
+    await component.payNow(7);
+    await component.submitRefund(1, { value: 'Wrong course' } as HTMLInputElement);
 
-    expect(invoiceServiceMock.markPaid).not.toHaveBeenCalled();
+    expect(purchaseMock.payInvoice).not.toHaveBeenCalled();
+    expect(purchaseMock.requestRefund).not.toHaveBeenCalled();
   });
 
-  it('should format invoice dates', () => {
+  it('should format invoice dates', async () => {
+    await create();
     const date = '2026-11-10T12:00:00.000Z';
 
-    expect(component.formatDate(date)).toBe(
-      new Date(date).toLocaleDateString()
-    );
+    expect(component.formatDate(date)).toBe(new Date(date).toLocaleDateString());
   });
 });

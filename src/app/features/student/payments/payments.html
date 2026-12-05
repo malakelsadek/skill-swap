@@ -1,9 +1,13 @@
 <div class="container payments">
   <h1 class="payments__title">Payment History</h1>
 
-  @if (payments.length > 0) {
+  @if (loadError()) {
+    <p class="payments__message" role="alert">{{ loadError() }}</p>
+  }
+
+  @if (payments().length > 0) {
     <p class="payments__total">
-      Total paid: <strong>${{ totalPaid.toFixed(2) }}</strong>
+      Total paid: <strong>${{ totalPaid().toFixed(2) }}</strong>
     </p>
 
     <div class="card table-wrap">
@@ -18,7 +22,7 @@
         </thead>
 
         <tbody>
-          @for (payment of payments; track payment.id) {
+          @for (payment of payments(); track payment.id) {
             <tr>
               <td>#{{ payment.id }}</td>
               <td>{{ formatDate(payment.date) }}</td>

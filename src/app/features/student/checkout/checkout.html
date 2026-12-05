@@ -28,7 +28,7 @@
       @if (isSubscription) {
         <div class="checkout__item">
           <span>SkillSwap Subscription</span>
-          <strong>${{ subscriptionPrice.toFixed(2) }}</strong>
+          <strong>${{ subscriptionPrice().toFixed(2) }}</strong>
         </div>
       } @else {
         @if (cart().length > 0) {
@@ -45,7 +45,7 @@
 
       <div class="checkout__total">
         <strong>Total</strong>
-        <strong>${{ (isSubscription ? subscriptionPrice : total()).toFixed(2) }}</strong>
+        <strong>${{ (isSubscription ? subscriptionPrice() : total()).toFixed(2) }}</strong>
       </div>
     </section>
 
@@ -60,11 +60,11 @@
         <p class="checkout__message">{{ message() }}</p>
       }
 
-      <button class="btn checkout__confirm-button" (click)="payNow()">
+      <button class="btn checkout__confirm-button" [disabled]="busy()" (click)="payNow()">
         Pay Now
       </button>
 
-      <button class="btn secondary checkout__confirm-button" (click)="payLater()">
+      <button class="btn secondary checkout__confirm-button" [disabled]="busy()" (click)="payLater()">
         Pay Later
       </button>
 

@@ -1,8 +1,7 @@
-
-import { Component, inject } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { Payment } from '../../../core/models';
 import { AuthService } from '../../../core/services/auth.service';
-import { InvoiceService } from '../invoice.service';
+import { PurchaseService } from '../purchase.service';
 
 @Component({
   selector: 'app-payments',
@@ -12,30 +11,36 @@ import { InvoiceService } from '../invoice.service';
   styleUrl: './payments.css'
 })
 export class Payments {
-  private invoiceService = inject(InvoiceService);
+  private purchases = inject(PurchaseService);
   private authService = inject(AuthService);
 
-  payments: Payment[] = [];
+  payments = signal<Payment[]>([]);
+  totalPaid = signal(0); // added up by the server, in cents, so it has no rounding errors
+  loadError = signal('');
 
   constructor() {
-    this.loadPayments();
+    void this.loadPayments();
   }
 
-  loadPayments(): void {
-    const user = this.authService.currentUser();
-
-    if (!user) {
-      this.payments = [];
+  async loadPayments(): Promise<void> {
+    if (!this.authService.currentUser()) {
+      this.payments.set([]);
+      this.totalPaid.set(0);
       return;
     }
 
-    this.payments = this.invoiceService.getStudentPayments(user.id);
-  }
+    const outcome = await this.purchases.payments();
 
-    // Sum of all payments, rounded to cents
-  get totalPaid(): number {
-    const sum = this.payments.reduce((total, payment) => total + payment.amount, 0);
-    return Math.round(sum * 100) / 100;
+    if (outcome.error !== undefined) {
+      this.loadError.set(outcome.error);
+      this.payments.set([]);
+      this.totalPaid.set(0);
+      return;
+    }
+
+    this.loadError.set('');
+    this.payments.set(outcome.data.payments);
+    this.totalPaid.set(outcome.data.total);
   }
 
   formatDate(date: string): string {
