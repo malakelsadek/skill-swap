@@ -1,6 +1,5 @@
 import { Category } from './models';
 
-export const REVENUE_SHARE = 0.7; // instructor's share of each sale
 export const SUBSCRIPTION_PRICE = 19.99; // monthly plan
 export const CATEGORIES: Category[] = ['Design', 'Business', 'Programming'];
 

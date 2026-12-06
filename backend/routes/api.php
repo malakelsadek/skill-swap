@@ -3,6 +3,8 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CartController;
 use App\Http\Controllers\CheckoutController;
+use App\Http\Controllers\CourseController;
+use App\Http\Controllers\InstructorEarningsController;
 use App\Http\Controllers\EnrollmentController;
 use App\Http\Controllers\InvoiceController;
 use App\Http\Controllers\PaymentController;
@@ -22,6 +24,8 @@ Route::get('/init', [AuthController::class, 'init']);
 Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:10,1');
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 Route::post('/chat', ChatController::class)->middleware('throttle:15,1'); // limited so nobody can drain the key
+Route::get('/courses', [CourseController::class, 'index']);
+Route::get('/courses/{course}', [CourseController::class, 'show'])->whereNumber('course');
 
 // Logged in
 Route::middleware('auth:sanctum')->group(function () {
@@ -33,8 +37,14 @@ Route::middleware('auth:sanctum')->group(function () {
     // Admin
     Route::get('/users', [UserController::class, 'index'])->middleware('role:admin');
 
-    // Members 2-4: add your routes in this group and protect them with ->middleware('role:...').
-    
+    Route::middleware('role:instructor,admin')->group(function () {
+        Route::post('/courses', [CourseController::class, 'store']);
+        Route::patch('/courses/{course}', [CourseController::class, 'update'])->whereNumber('course');
+        Route::delete('/courses/{course}', [CourseController::class, 'destroy'])->whereNumber('course');
+        Route::get('/instructor/earnings', InstructorEarningsController::class);
+    });
+    Route::get('/instructors', [CourseController::class, 'instructors'])->middleware('role:admin');
+
     // Member 3: student purchases (students only)
     Route::middleware('role:student')->group(function () {
         Route::get('/cart', [CartController::class, 'show']);

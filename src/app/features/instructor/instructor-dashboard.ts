@@ -1,13 +1,14 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
 import { CATEGORIES } from '../../core/config';
 import { Course } from '../../core/models';
-import { AuthService } from '../../core/services/auth.service';
+import { AuthService, serverMessage } from '../../core/services/auth.service';
 import { SoundService } from '../../core/services/sound.service';
 import { readImage } from '../../core/utils';
 import { SuccessCheck } from '../../shared/success-check/success-check';
-import { CourseService } from '../courses/course.service';
+import { CatalogCourse, CourseService } from '../courses/course.service';
 
 @Component({
   selector: 'app-instructor-dashboard',
@@ -18,13 +19,14 @@ import { CourseService } from '../courses/course.service';
         <h1>{{ isAdmin() ? 'All courses' : 'My courses' }}</h1>
         <div>
           <a class="btn secondary" routerLink="/instructor/earnings">Earnings</a>
-          <button class="btn" type="button" (click)="startAdd()">Add course</button>
+          <button class="btn" type="button" [disabled]="loading() || saving() || !!loadError()" (click)="startAdd()">Add course</button>
         </div>
       </div>
 
       @if (message()) {
         <p class="ok" role="status"><app-success-check /> {{ message() }}</p>
       }
+      @if (!formOpen() && error()) { <p class="error" role="alert">{{ error() }}</p> }
 
       @if (formOpen()) {
         <form class="card" [formGroup]="form" (ngSubmit)="save()" novalidate>
@@ -51,24 +53,29 @@ import { CourseService } from '../courses/course.service';
             <label for="instructor">Instructor</label>
             <select id="instructor" formControlName="instructorId">
               <option [value]="0">Choose an instructor</option>
-              @for (i of instructors; track i.id) { <option [value]="i.id">{{ i.name }}</option> }
+              @for (i of instructors(); track i.id) { <option [value]="i.id">{{ i.name }}</option> }
             </select>
             @if (invalid('instructorId')) { <p class="error">Choose an instructor</p> }
           }
 
           <label for="picture">Thumbnail (optional)</label>
-          <input id="picture" type="file" accept="image/*" (change)="onPicture($event)" />
+          <input id="picture" type="file" accept="image/png,image/jpeg,image/gif,image/webp" (change)="onPicture($event)" />
           @if (pictureError()) { <p class="error">{{ pictureError() }}</p> }
 
           @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
           <div class="row">
-            <button class="btn" type="submit">{{ editingId() ? 'Save changes' : 'Add course' }}</button>
-            <button class="btn secondary" type="button" (click)="formOpen.set(false)">Cancel</button>
+            <button class="btn" type="submit" [disabled]="saving() || readingPicture() || !!pictureError()">{{ editingId() ? 'Save changes' : 'Add course' }}</button>
+            <button class="btn secondary" type="button" [disabled]="saving() || readingPicture()" (click)="formOpen.set(false)">Cancel</button>
           </div>
         </form>
       }
 
-      @if (mine().length) {
+      @if (loading()) {
+        <p role="status">Loading courses…</p>
+      } @else if (loadError()) {
+        <p class="error" role="alert">{{ loadError() }}</p>
+        <button class="btn secondary" type="button" (click)="load()">Try again</button>
+      } @else if (mine().length) {
         <div class="table-wrap">
           <table>
             <thead>
@@ -84,14 +91,14 @@ import { CourseService } from '../courses/course.service';
                   <td data-label="Title"><a [routerLink]="['/courses', c.id]">{{ c.title }}</a></td>
                   <td data-label="Category">{{ c.category }}</td>
                   <td data-label="Price">\${{ c.price.toFixed(2) }}</td>
-                  @if (isAdmin()) { <td data-label="Instructor">{{ courses.instructorName(c.instructorId) }}</td> }
+                  @if (isAdmin()) { <td data-label="Instructor">{{ c.instructorName }}</td> }
                   <td class="actions" data-label="Actions">
-                    <button class="btn secondary" type="button" (click)="startEdit(c)">Edit</button>
+                    <button class="btn secondary" type="button" [disabled]="saving() || formOpen()" (click)="startEdit(c)">Edit</button>
                     @if (confirmId() === c.id) {
-                      <button class="btn danger" type="button" (click)="remove(c)">Confirm delete</button>
+                      <button class="btn danger" type="button" [disabled]="saving() || formOpen()" (click)="remove(c)">Confirm delete</button>
                       <button class="btn secondary" type="button" (click)="confirmId.set(null)">Keep</button>
                     } @else {
-                      <button class="btn danger" type="button" (click)="confirmId.set(c.id)">Delete</button>
+                      <button class="btn danger" type="button" [disabled]="saving() || formOpen()" (click)="confirmId.set(c.id)">Delete</button>
                     }
                   </td>
                 </tr>
@@ -130,16 +137,19 @@ export class InstructorDashboard {
   courses = inject(CourseService);
 
   categories = CATEGORIES;
-  instructors = this.courses.instructors();
+  instructors = signal<{ id: number; name: string }[]>([]);
   isAdmin = computed(() => this.auth.hasRole('admin'));
-
-  // Instructors see only their own courses; the service re-checks ownership on every change.
+  private readonly all = signal<CatalogCourse[]>([]);
   mine = computed(() => {
     const me = this.auth.currentUser();
-    const all = this.courses.courses();
+    const all = this.all();
     return this.isAdmin() ? all : all.filter((c) => c.instructorId === me?.id);
   });
 
+  loading = signal(true);
+  loadError = signal('');
+  saving = signal(false);
+  readingPicture = signal(false);
   formOpen = signal(false);
   editingId = signal<number | null>(null);
   confirmId = signal<number | null>(null);
@@ -155,6 +165,27 @@ export class InstructorDashboard {
     description: ['', Validators.required],
     instructorId: [0],
   });
+
+  constructor() {
+    void this.load();
+  }
+
+  async load() {
+    this.loading.set(true);
+    this.loadError.set('');
+    try {
+      const [courses, instructors] = await Promise.all([
+        firstValueFrom(this.courses.list()),
+        this.isAdmin() ? firstValueFrom(this.courses.instructors()) : Promise.resolve([]),
+      ]);
+      this.all.set(courses);
+      this.instructors.set(instructors);
+    } catch (error) {
+      this.loadError.set(serverMessage(error));
+    } finally {
+      this.loading.set(false);
+    }
+  }
 
   invalid(field: 'title' | 'price' | 'description' | 'instructorId') {
     const c = this.form.controls[field];
@@ -183,17 +214,21 @@ export class InstructorDashboard {
 
   async onPicture(event: Event) {
     const file = (event.target as HTMLInputElement).files?.[0];
+    this.picture = undefined;
+    this.pictureError.set('');
     if (!file) return;
+    this.readingPicture.set(true);
     try {
       this.picture = await readImage(file);
-      this.pictureError.set('');
     } catch (message) {
-      this.picture = undefined;
       this.pictureError.set(String(message));
+    } finally {
+      this.readingPicture.set(false);
     }
   }
 
-  save() {
+  async save() {
+    if (this.saving() || this.readingPicture() || this.pictureError()) return;
     const v = this.form.getRawValue();
     const needsInstructor = this.isAdmin() && !this.editingId() && Number(v.instructorId) === 0;
     if (this.form.invalid || needsInstructor) {
@@ -204,28 +239,42 @@ export class InstructorDashboard {
     }
     const id = this.editingId();
     const data = { title: v.title, category: v.category, price: Number(v.price), description: v.description };
-    const error = id
-      ? this.courses.update(id, { ...data, ...(this.picture ? { thumbnail: this.picture } : {}) })
-      : this.courses.add({ ...data, thumbnail: this.picture, instructorId: Number(v.instructorId) || undefined });
-    if (error) {
-      this.error.set(error);
+    this.saving.set(true);
+    this.error.set('');
+    try {
+      const result = id === null
+        ? await this.courses.add({ ...data, thumbnail: this.picture, instructorId: this.isAdmin() ? Number(v.instructorId) : undefined })
+        : await this.courses.update(id, { ...data, thumbnail: this.picture });
+      const updated = this.courses.display(result.course);
+      this.all.update((courses) => [...courses.filter((course) => course.id !== updated.id), updated]
+        .sort((a, b) => a.title.localeCompare(b.title)));
+      this.sound.play('success');
+      this.message.set(result.message);
+      this.formOpen.set(false);
+    } catch (error) {
+      this.error.set(serverMessage(error));
       this.sound.play('error');
-      return;
+    } finally {
+      this.saving.set(false);
     }
-    this.sound.play('success');
-    this.message.set(id ? 'Course updated' : 'Course added');
-    this.formOpen.set(false);
   }
 
-  remove(c: Course) {
-    const error = this.courses.remove(c.id);
-    this.confirmId.set(null);
-    if (error) {
-      this.error.set(error);
+  async remove(c: Course) {
+    if (this.saving()) return;
+    this.saving.set(true);
+    this.error.set('');
+    this.message.set('');
+    try {
+      const response = await this.courses.remove(c.id);
+      this.all.update((courses) => courses.filter((course) => course.id !== c.id));
+      this.confirmId.set(null);
+      this.sound.play('success');
+      this.message.set(response.message);
+    } catch (error) {
+      this.error.set(serverMessage(error));
       this.sound.play('error');
-      return;
+    } finally {
+      this.saving.set(false);
     }
-    this.sound.play('success');
-    this.message.set('Course deleted');
   }
 }

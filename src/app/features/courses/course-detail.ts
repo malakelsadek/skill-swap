@@ -1,15 +1,14 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { map } from 'rxjs';
-import { KEYS, SUBSCRIPTION_PRICE } from '../../core/config';
-import { Enrollment } from '../../core/models';
+import { catchError, map, of, startWith, switchMap } from 'rxjs';
+import { SUBSCRIPTION_PRICE } from '../../core/config';
 import { AuthService } from '../../core/services/auth.service';
 import { SoundService } from '../../core/services/sound.service';
-import { StorageService } from '../../core/services/storage.service';
 import { SuccessCheck } from '../../shared/success-check/success-check';
 import { CartService } from '../student/cart.service';
-import { CourseService } from './course.service';
+import { PurchaseService } from '../student/purchase.service';
+import { CatalogCourse, CourseService, courseLoadError } from './course.service';
 
 @Component({
   selector: 'app-course-detail',
@@ -18,13 +17,15 @@ import { CourseService } from './course.service';
     <section class="container">
       <a routerLink="/courses">&larr; All courses</a>
 
-      @if (course(); as c) {
+      @if (state().loading) {
+        <p role="status">Loading course…</p>
+      } @else if (state().course; as c) {
         <div class="detail">
           <img [src]="c.thumbnail" [alt]="c.title + ' thumbnail'" width="320" height="180" />
           <div class="info card">
             <span class="badge">{{ c.category }}</span>
             <h1>{{ c.title }}</h1>
-            <p class="by">by {{ instructorName() }}</p>
+            <p class="by">by {{ c.instructorName }}</p>
             <p>{{ c.description }}</p>
             <p class="price">\${{ c.price.toFixed(2) }}</p>
 
@@ -37,7 +38,7 @@ import { CourseService } from './course.service';
                 <p class="ok"><app-success-check /> You already own this course</p>
               } @else {
                 <div class="actions">
-                  <button class="btn" type="button" [disabled]="inCart()" (click)="addToCart()">
+                  <button class="btn" type="button" [disabled]="inCart() || adding()" (click)="addToCart()">
                     {{ inCart() ? 'In your cart' : 'Add to cart' }}
                   </button>
                   <button class="btn secondary" type="button" (click)="subscribe()">
@@ -55,8 +56,8 @@ import { CourseService } from './course.service';
         </div>
       } @else {
         <div class="card">
-          <h1>Course not found</h1>
-          <p>This course does not exist or was removed.</p>
+          <h1>Course unavailable</h1>
+          <p role="alert">{{ state().error }}</p>
           <a class="btn" routerLink="/courses">Browse courses</a>
         </div>
       }
@@ -77,31 +78,37 @@ import { CourseService } from './course.service';
 export class CourseDetail {
   auth = inject(AuthService);
   courses = inject(CourseService);
-  private storage = inject(StorageService);
   private sound = inject(SoundService);
   private router = inject(Router);
 
   plan = SUBSCRIPTION_PRICE.toFixed(2);
-  private id = toSignal(inject(ActivatedRoute).paramMap.pipe(map((p) => Number(p.get('id')))), { initialValue: NaN });
-  course = computed(() => this.courses.get(this.id()));
-  instructorName = computed(() => {
-    const c = this.course();
-    return c ? this.courses.instructorName(c.instructorId) : '';
-  });
+  private readonly loading = { course: null as CatalogCourse | null, loading: true, error: '' };
+  readonly state = toSignal(inject(ActivatedRoute).paramMap.pipe(
+    switchMap((params) => this.courses.get(Number(params.get('id'))).pipe(
+      map((course) => ({ course, loading: false, error: '' })),
+      catchError((error: unknown) => of({ course: null, loading: false, error: courseLoadError(error) })),
+      startWith(this.loading),
+    )),
+  ), { initialValue: this.loading });
 
   private cartService = inject(CartService);
-  inCart = computed(() => this.cartService.cart().some((c) => c.id === this.id()));
+  private readonly purchases = inject(PurchaseService);
+  private readonly ownedIds = toSignal(toObservable(this.auth.currentUser).pipe(
+    switchMap((user) => user?.role === 'student' ? this.purchases.ownedCourseIds() : of({ data: [] as number[] })),
+  ));
+  inCart = computed(() => this.cartService.cart().some((c) => c.id === this.state().course?.id));
+  owned = computed(() => this.ownedIds()?.data?.some((id) => id === this.state().course?.id) ?? false);
+  adding = signal(false);
 
-  owned = computed(() => {
-    const me = this.auth.currentUser();
-    const list = this.storage.local.get<Enrollment[]>(KEYS.enrollments) ?? [];
-    return !!me && list.some((e) => e.studentId === me.id && e.courseId === this.id());
-  });
-
-  addToCart() {
-    if (this.inCart()) return;
-    this.cartService.add(this.id());
-    this.sound.play('cart');
+  async addToCart() {
+    const course = this.state().course;
+    if (!course || this.inCart() || this.adding()) return;
+    this.adding.set(true);
+    try {
+      if (await this.cartService.add(course.id)) this.sound.play('cart');
+    } finally {
+      this.adding.set(false);
+    }
   }
 
   /** The subscription is paid for at checkout (Member 3). */
