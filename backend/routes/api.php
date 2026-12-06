@@ -1,6 +1,13 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\CartController;
+use App\Http\Controllers\CheckoutController;
+use App\Http\Controllers\EnrollmentController;
+use App\Http\Controllers\InvoiceController;
+use App\Http\Controllers\PaymentController;
+use App\Http\Controllers\RefundRequestController;
+use App\Http\Controllers\SubscriptionController;
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\UserController;
@@ -27,6 +34,24 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/users', [UserController::class, 'index'])->middleware('role:admin');
 
     // Members 2-4: add your routes in this group and protect them with ->middleware('role:...').
+    
+    // Member 3: student purchases (students only)
+    Route::middleware('role:student')->group(function () {
+        Route::get('/cart', [CartController::class, 'show']);
+        Route::post('/cart', [CartController::class, 'add']);
+        Route::delete('/cart', [CartController::class, 'clear']);
+        Route::delete('/cart/{courseId}', [CartController::class, 'remove'])->whereNumber('courseId');
+        Route::post('/checkout', [CheckoutController::class, 'store']);
+        Route::post('/invoices/{invoice}/pay', [InvoiceController::class, 'pay'])->whereNumber('invoice');
+        Route::get('/payments', [PaymentController::class, 'index']);
+        Route::get('/enrollments', [EnrollmentController::class, 'index']);
+        Route::get('/refund-requests', [RefundRequestController::class, 'index']);
+        Route::post('/refund-requests', [RefundRequestController::class, 'store']);
+        Route::get('/subscription', [SubscriptionController::class, 'show']);
+        Route::post('/subscription', [SubscriptionController::class, 'store']);
+    });
+    // Students read their own invoices; accountants and admins read all of them.
+    Route::get('/invoices', [InvoiceController::class, 'index'])->middleware('role:student,accountant,admin');
         // Member 4: accounting (accountant and admin only)
     Route::middleware('role:accountant,admin')->group(function () {
         Route::get('/staff', [StaffController::class, 'index']);

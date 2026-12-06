@@ -1,59 +1,79 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
-import { KEYS } from '../../core/config';
+import { HttpClient } from '@angular/common/http';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { Observable, firstValueFrom } from 'rxjs';
 import { Course } from '../../core/models';
-import { StorageService } from '../../core/services/storage.service';
-import { CourseService } from '../courses/course.service';
+import { AuthService, serverMessage } from '../../core/services/auth.service';
+import { NotifyService } from '../../core/services/notify.service';
 
-@Injectable({
-  providedIn: 'root'
-})
+/** What the server keeps for each cart line. Prices always come from the server. */
+export type CartItem = Pick<Course, 'id' | 'title' | 'category' | 'price'>;
+
+interface CartResponse {
+  items: CartItem[];
+  count: number;
+  total: number;
+}
+
+/**
+ * The shopping cart. It lives on the server (in the login session): this service only shows a copy of it.
+ * The success messages ("Added to your cart") are shown by the interceptor; 422 errors are shown here.
+ */
+@Injectable({ providedIn: 'root' })
 export class CartService {
-  private storage = inject(StorageService);
-  private courses = inject(CourseService);
+  private http = inject(HttpClient);
+  private auth = inject(AuthService);
+  private notify = inject(NotifyService);
 
-  private ids = signal<number[]>(
-    this.storage.session.get<number[]>(KEYS.cart) ?? []
-  );
+  private state = signal<{ items: CartItem[]; total: number }>({ items: [], total: 0 });
 
-  readonly cart = computed(() =>
-    this.ids()
-      .map(id => this.courses.get(id))
-      .filter((course): course is Course => course !== undefined)
-  );
+  readonly cart = computed(() => this.state().items);
+  readonly total = computed(() => this.state().total);
 
-  readonly total = computed(() =>
-    Math.round(this.cart().reduce((sum, course) => sum + course.price, 0) * 100) / 100
-  );
-
-  refresh(): void {
-    const savedIds = this.storage.session.get<number[]>(KEYS.cart) ?? [];
-    this.ids.set(savedIds);
+  constructor() {
+    // Load the cart when a student logs in, and empty the copy when the login ends.
+    effect(() => {
+      this.auth.currentUser();
+      untracked(() => void this.refresh());
+    });
   }
 
-  add(courseId: number): void {
-    this.refresh();
-
-    const currentIds = this.ids();
-
-    if (currentIds.includes(courseId)) return;
-
-    const updatedIds = [...currentIds, courseId];
-
-    this.ids.set(updatedIds);
-    this.storage.session.set(KEYS.cart, updatedIds);
+  /** Reads the cart from the server (students only; everybody else has no cart). */
+  async refresh(): Promise<void> {
+    if (this.auth.currentUser()?.role !== 'student') {
+      this.state.set({ items: [], total: 0 });
+      return;
+    }
+    try {
+      this.apply(await firstValueFrom(this.http.get<CartResponse>('/api/cart')));
+    } catch {
+      // the interceptor already told the user
+    }
   }
 
-  remove(courseId: number): void {
-    this.refresh();
-
-    const updatedIds = this.ids().filter(id => id !== courseId);
-
-    this.ids.set(updatedIds);
-    this.storage.session.set(KEYS.cart, updatedIds);
+  /** Returns true when the server added the course. */
+  add(courseId: number): Promise<boolean> {
+    return this.change(this.http.post<CartResponse>('/api/cart', { courseId }));
   }
 
-  clear(): void {
-    this.ids.set([]);
-    this.storage.session.set(KEYS.cart, []);
+  remove(courseId: number): Promise<boolean> {
+    return this.change(this.http.delete<CartResponse>(`/api/cart/${courseId}`));
+  }
+
+  clear(): Promise<boolean> {
+    return this.change(this.http.delete<CartResponse>('/api/cart'));
+  }
+
+  private async change(request: Observable<CartResponse>): Promise<boolean> {
+    try {
+      this.apply(await firstValueFrom(request));
+      return true;
+    } catch (error) {
+      if ((error as { status?: number }).status === 422) this.notify.error(serverMessage(error)); // the interceptor skips 422
+      return false;
+    }
+  }
+
+  private apply(response: CartResponse): void {
+    this.state.set({ items: response.items, total: response.total });
   }
 }

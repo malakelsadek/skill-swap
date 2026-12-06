@@ -1,133 +1,124 @@
+import { provideHttpClient, withInterceptors } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { resetSpies } from '../../testing';
-
+import { apiInterceptor } from '../../core/api.interceptor';
+import { NotifyService } from '../../core/services/notify.service';
+import { provideRouter } from '@angular/router';
+import { signIn } from '../../testing';
 import { CartService } from './cart.service';
-import { StorageService } from '../../core/services/storage.service';
-import { CourseService } from '../courses/course.service';
-import { KEYS } from '../../core/config';
-import { Course } from '../../core/models';
 
 describe('CartService', () => {
   let service: CartService;
-  let savedIds: number[];
+  let http: HttpTestingController;
+  let notify: NotifyService;
 
-  const mockCourses: Course[] = [
-    {
-      id: 1,
-      title: 'Angular Basics',
-      category: 'Programming',
-      price: 25,
-      instructorId: 5,
-      description: 'Learn Angular fundamentals',
-      thumbnail: ''
-    },
-    {
-      id: 2,
-      title: 'JavaScript Basics',
-      category: 'Programming',
-      price: 35,
-      instructorId: 6,
-      description: 'Learn JavaScript fundamentals',
-      thumbnail: ''
-    }
-  ];
+  const angular = { id: 1, title: 'Angular Basics', category: 'Programming', price: 25 };
+  const js = { id: 2, title: 'JavaScript Basics', category: 'Programming', price: 35 };
 
-  const storageMock = {
-    session: {
-        get: jasmine.createSpy().and.callFake(() => savedIds),
-        set: jasmine.createSpy().and.callFake((_key: string, value: number[]) => {
-        savedIds = value;
-        })
-      }
-    };
+  const cartOf = (items: object[], total: number, message?: string) => ({ message, items, count: items.length, total });
 
-  const courseServiceMock = {
-    get: jasmine.createSpy().and.callFake((id: number) => mockCourses.find(course => course.id === id))
-  };
+  /** Signs in and answers the first load of the cart that follows. */
+  async function signInAs(username: string, items: object[] = [], total = 0): Promise<void> {
+    signIn(username);
+    TestBed.tick();
+    http.expectOne('/api/cart').flush(cartOf(items, total));
+    await Promise.resolve();
+  }
 
   beforeEach(() => {
-    savedIds = [];
-
-    storageMock.session.get.and.callFake(() => savedIds);
-
     TestBed.configureTestingModule({
-      providers: [
-        CartService,
-        { provide: StorageService, useValue: storageMock },
-        { provide: CourseService, useValue: courseServiceMock }
-      ]
+      providers: [provideRouter([]), provideHttpClient(withInterceptors([apiInterceptor])), provideHttpClientTesting()],
     });
-
     service = TestBed.inject(CartService);
-
-    resetSpies(storageMock, courseServiceMock);
-    storageMock.session.get.and.callFake(() => savedIds);
+    http = TestBed.inject(HttpTestingController);
+    notify = TestBed.inject(NotifyService);
   });
 
-  it('should be created', () => {
+  afterEach(() => http.verify());
+
+  it('should be created with an empty cart', () => {
     expect(service).toBeTruthy();
+    expect(service.cart()).toEqual([]);
+    expect(service.total()).toBe(0);
   });
 
-  it('should load saved courses from session storage', () => {
-    savedIds = [1, 2];
-    service.refresh();
+  it('loads the server cart when a student logs in', async () => {
+    await signInAs('student1', [angular, js], 60);
 
     expect(service.cart().length).toBe(2);
+    expect(service.total()).toBe(60);
   });
 
-  it('should add a course', () => {
-    service.add(1);
+  it('does not ask the server for a cart when nobody or a non-student is logged in', () => {
+    TestBed.tick();
+    signIn('instructor1');
+    TestBed.tick(); // http.verify() fails the test if a request was sent
+    expect(service.cart()).toEqual([]);
+  });
 
-    expect(storageMock.session.set).toHaveBeenCalledWith(KEYS.cart, [1]);
+  it('adds a course and shows the server cart', async () => {
+    await signInAs('student1');
+
+    const added = service.add(1);
+    const req = http.expectOne('/api/cart');
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual({ courseId: 1 }); // only the id is sent: no price, no total
+    req.flush(cartOf([angular], 25, 'Added to your cart'));
+
+    expect(await added).toBeTrue();
     expect(service.cart().length).toBe(1);
+    expect(notify.notice()?.text).toBe('Added to your cart'); // the interceptor shows the server's message
   });
 
-  it('should prevent adding duplicate courses', () => {
-    service.add(1);
-    storageMock.session.set.calls.reset();
+  it('shows the server error when a course cannot be added', async () => {
+    await signInAs('student1');
 
-    service.add(1);
+    const added = service.add(7);
+    http.expectOne('/api/cart').flush({ message: 'You already own this course' }, { status: 422, statusText: 'Unprocessable' });
 
-    expect(service.cart().length).toBe(1);
-    expect(storageMock.session.set).not.toHaveBeenCalled();
+    expect(await added).toBeFalse();
+    expect(service.cart().length).toBe(0);
+    expect(notify.notice()).toEqual({ kind: 'error', text: 'You already own this course' });
   });
 
-  it('should remove a course', () => {
-    savedIds = [1, 2];
+  it('removes a course', async () => {
+    await signInAs('student1', [angular, js], 60);
 
-    service.remove(1);
+    const removed = service.remove(1);
+    const req = http.expectOne('/api/cart/1');
+    expect(req.request.method).toBe('DELETE');
+    req.flush(cartOf([js], 35, 'Removed from your cart'));
 
-    expect(storageMock.session.set).toHaveBeenCalledWith(KEYS.cart, [2]);
-    expect(service.cart().length).toBe(1);
-    expect(service.cart()[0].id).toBe(2);
+    expect(await removed).toBeTrue();
+    expect(service.cart().map((c) => c.id)).toEqual([2]);
+    expect(service.total()).toBe(35);
   });
 
-  it('should clear the cart', () => {
-    savedIds = [1, 2];
+  it('clears the cart', async () => {
+    await signInAs('student1', [angular, js], 60);
 
-    service.clear();
+    const cleared = service.clear();
+    const req = http.expectOne('/api/cart');
+    expect(req.request.method).toBe('DELETE');
+    req.flush(cartOf([], 0, 'Your cart is empty'));
 
-    expect(storageMock.session.set).toHaveBeenCalledWith(KEYS.cart, []);
+    expect(await cleared).toBeTrue();
     expect(service.cart().length).toBe(0);
   });
 
-  it('should calculate the total price', () => {
-    savedIds = [1, 2];
-    service.refresh();
-
-    expect(service.total()).toBe(60);
-  });
-  
-    it('should round the total to cents', () => {
-    mockCourses.push(
-      { ...mockCourses[0], id: 3, price: 49.99 },
-      { ...mockCourses[0], id: 4, price: 39.99 }
-    );
-    savedIds = [3, 4];
-    service.refresh();
+  it('uses the total from the server, never its own sum', async () => {
+    await signInAs('student1', [{ ...angular, price: 49.99 }, { ...js, price: 39.99 }], 89.98);
 
     expect(service.total()).toBe(89.98);
+  });
 
-    mockCourses.splice(2, 2); // leave the shared test data as it was
+  it('empties its copy when the login ends', async () => {
+    await signInAs('student1', [angular], 25);
+
+    signIn('instructor1'); // the login changes: nothing to ask the server
+    TestBed.tick();
+
+    expect(service.cart()).toEqual([]);
+    expect(service.total()).toBe(0);
   });
 });

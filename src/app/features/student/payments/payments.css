@@ -26,3 +26,12 @@
 .payments__empty-title {
   margin-top: 0;
 }
+
+.payments__message {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #e8eef9;
+  color: var(--primary);
+  font-weight: 600;
+}

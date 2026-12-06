@@ -1,7 +1,6 @@
-import { Component, inject } from '@angular/core';
-import { Invoice, Refund } from '../../../core/models';
+import { Component, inject, signal } from '@angular/core';
 import { AuthService } from '../../../core/services/auth.service';
-import { InvoiceService } from '../invoice.service';
+import { InvoiceRow, PurchaseService } from '../purchase.service';
 
 @Component({
   selector: 'app-invoices',
@@ -11,102 +10,97 @@ import { InvoiceService } from '../invoice.service';
   styleUrl: './invoices.css'
 })
 export class Invoices {
-  private invoiceService = inject(InvoiceService);
+  private purchases = inject(PurchaseService);
   authService = inject(AuthService);
 
-  invoices: Invoice[] = [];
-  refunds: Refund[] = [];
-  refundMessage = '';
-  paymentMessage = '';
-  refundOpenId: number | null = null; // the invoice whose refund form is open
+  invoices = signal<InvoiceRow[]>([]);
+  loadError = signal('');
+  refundMessage = signal('');
+  paymentMessage = signal('');
+  refundOpenId = signal<number | null>(null); // the invoice whose refund form is open
+  busy = signal(false); // true while the server works: stops a double click from sending twice
 
   constructor() {
-    this.loadInvoices();
+    void this.loadInvoices();
   }
 
   get isStudent(): boolean {
     return this.authService.currentUser()?.role === 'student';
   }
 
-  loadInvoices(): void {
-    const user = this.authService.currentUser();
-
-    if (!user) {
-      this.invoices = [];
-      this.refunds = [];
+  /** Students get their own invoices, staff get all of them: the server decides, from the login. */
+  async loadInvoices(): Promise<void> {
+    if (!this.authService.currentUser()) {
+      this.invoices.set([]);
       return;
     }
 
-    if (user.role === 'student') {
-      this.invoices = this.invoiceService.getStudentInvoices(user.id);
-      this.refunds = this.invoiceService.getStudentRefunds(user.id);
-    } else {
-      this.invoices = this.invoiceService.getAllInvoices();
-      this.refunds = this.invoiceService.getAllRefunds();
+    const outcome = await this.purchases.invoices();
+
+    if (outcome.error !== undefined) {
+      this.loadError.set(outcome.error);
+      this.invoices.set([]);
+      return;
     }
+
+    this.loadError.set('');
+    this.invoices.set(outcome.data);
   }
 
-  // The LATEST request for an invoice: after a rejection the student can ask again,
-  // and then the new request must be the one that is shown.
-  refundFor(invoiceId: number): Refund | undefined {
-    return this.refunds.filter(refund => refund.invoiceId === invoiceId).at(-1);
-  }
-
-  canRequestRefund(invoice: Invoice): boolean {
-    if (invoice.status !== 'paid') return false;
-
-    const refund = this.refundFor(invoice.id);
-    return !refund || refund.status === 'rejected';
+  // A refund can be requested for a paid invoice with no open request. After a rejection the student can ask again.
+  canRequestRefund(invoice: InvoiceRow): boolean {
+    return invoice.status === 'paid' && (!invoice.refundStatus || invoice.refundStatus === 'rejected');
   }
 
   // Mark payment (pending -> paid) for an invoice created with "Pay Later"
-  payNow(invoiceId: number): void {
-    const user = this.authService.currentUser();
+  async payNow(invoiceId: number): Promise<void> {
+    if (!this.isStudent || this.busy()) return;
 
-    if (!user || user.role !== 'student') return;
+    this.busy.set(true);
+    const outcome = await this.purchases.payInvoice(invoiceId);
+    this.busy.set(false);
 
-    const payment = this.invoiceService.markPaid(invoiceId, user.id);
-
-    if (!payment) {
-      this.paymentMessage = 'Unable to pay this invoice.';
+    if (outcome.error !== undefined) {
+      this.paymentMessage.set(outcome.error);
       return;
     }
 
-    this.paymentMessage = `Invoice #${invoiceId} paid. Thank you!`;
-    this.loadInvoices();
+    this.paymentMessage.set(`Invoice #${invoiceId} paid. Thank you!`);
+    await this.loadInvoices();
   }
 
   openRefund(invoiceId: number): void {
-    this.refundMessage = '';
-    this.refundOpenId = invoiceId;
+    this.refundMessage.set('');
+    this.refundOpenId.set(invoiceId);
   }
 
   closeRefund(): void {
-    this.refundOpenId = null;
+    this.refundOpenId.set(null);
   }
 
-  submitRefund(invoiceId: number, reasonInput: HTMLInputElement): void {
-    const user = this.authService.currentUser();
+  async submitRefund(invoiceId: number, reasonInput: HTMLInputElement): Promise<void> {
     const reason = reasonInput.value.trim();
 
-    if (!user || user.role !== 'student') return;
+    if (!this.isStudent || this.busy()) return;
 
     if (!reason) {
-      this.refundMessage = 'Please enter a reason for your refund request.';
+      this.refundMessage.set('Please enter a reason for your refund request.');
       return;
     }
 
-    const refund = this.invoiceService.requestRefund(invoiceId, user.id, reason);
+    this.busy.set(true);
+    const outcome = await this.purchases.requestRefund(invoiceId, reason);
+    this.busy.set(false);
 
-    if (!refund) {
-      this.refundMessage = 'Unable to submit this refund request.';
+    if (outcome.error !== undefined) {
+      this.refundMessage.set(outcome.error); // the form stays open so the student can fix the reason
       return;
     }
 
-    this.refunds = [...this.refunds, refund];
-    this.refundMessage = 'Your refund request has been submitted.';
-    this.refundOpenId = null;
+    this.refundMessage.set('Your refund request has been submitted.');
+    this.refundOpenId.set(null);
     reasonInput.value = '';
+    await this.loadInvoices();
   }
 
   formatDate(date: string): string {
