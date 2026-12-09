@@ -1,144 +1,80 @@
-import { signIn } from '../../testing';
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { KEYS } from '../../core/config';
-import { Course } from '../../core/models';
-import { AuthService } from '../../core/services/auth.service';
-import { SeedService } from '../../core/services/seed.service';
-import { StorageService } from '../../core/services/storage.service';
-import { COURSES_SEED } from './courses.seed';
+import { firstValueFrom } from 'rxjs';
+import { signIn } from '../../testing';
 import { CourseService } from './course.service';
 
-const NEW_COURSE = { title: 'Test Course', category: 'Design' as const, price: 10, description: 'A test course' };
+const input = { title: 'Test Course', category: 'Design' as const, price: 10, description: 'A test course' };
+const course = { ...input, id: 1, instructorId: 5, instructorName: 'Dina Instructor', thumbnail: null };
 
 describe('CourseService', () => {
   let courses: CourseService;
-  let auth: AuthService;
+  let http: HttpTestingController;
 
-  // Dina = instructor1 (id 5), Karim = instructor2 (id 6)
   beforeEach(() => {
-    localStorage.clear();
-    sessionStorage.clear();
-    TestBed.inject(SeedService).init();
-    auth = TestBed.inject(AuthService);
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
     courses = TestBed.inject(CourseService);
+    http = TestBed.inject(HttpTestingController);
   });
 
-  it('seeds courses in all three categories', () => {
-    expect(courses.list().length).toBe(COURSES_SEED.length);
-    expect(new Set(courses.list().map((c) => c.category))).toEqual(new Set(['Design', 'Business', 'Programming']));
+  afterEach(() => http.verify());
+
+  it('passes trimmed search, category and sort to Laravel', async () => {
+    const result = firstValueFrom(courses.catalog('  Test  ', 'Design', 'priceDesc'));
+    const request = http.expectOne((req) => req.url === '/api/courses' && req.method === 'GET');
+    expect(request.request.params.get('q')).toBe('Test');
+    expect(request.request.params.get('category')).toBe('Design');
+    expect(request.request.params.get('sort')).toBe('priceDesc');
+    request.flush({ courses: [course] });
+
+    const [item] = await result;
+    expect(item.instructorName).toBe('Dina Instructor');
+    expect(item.thumbnail).toContain('data:image/svg+xml');
   });
 
-  it('gets a course by id and returns undefined for an unknown id', () => {
-    expect(courses.get(1)?.title).toBe('UI Design Fundamentals');
-    expect(courses.get(999)).toBeUndefined();
+  it('fetches a course by ID and forwards a server 404', async () => {
+    const result = firstValueFrom(courses.get(99));
+    http.expectOne({ method: 'GET', url: '/api/courses/99' })
+      .flush({ message: 'Course not found' }, { status: 404, statusText: 'Not Found' });
+    await expectAsync(result).toBeRejectedWith(jasmine.objectContaining({ status: 404 }));
   });
 
-  it('searches by title and description, ignoring case and spaces', () => {
-    expect(courses.search('  ANGULAR ').map((c) => c.id)).toEqual([7]);
-    expect(courses.search('pandas').map((c) => c.id)).toEqual([8]);
-    expect(courses.search('no such course')).toEqual([]);
+  it('sends course changes to the API and returns server messages', async () => {
+    const added = courses.add(input);
+    const create = http.expectOne({ method: 'POST', url: '/api/courses' });
+    expect(create.request.body).toEqual(input);
+    create.flush({ course, message: 'Course added' });
+    expect((await added).course.id).toBe(1);
+
+    const updated = courses.update(1, { price: 12 });
+    const update = http.expectOne({ method: 'PATCH', url: '/api/courses/1' });
+    expect(update.request.body).toEqual({ price: 12 });
+    update.flush({ course: { ...course, price: 12 }, message: 'Course updated' });
+    expect((await updated).message).toBe('Course updated');
+
+    const deleted = courses.remove(1);
+    http.expectOne({ method: 'DELETE', url: '/api/courses/1' }).flush({ message: 'Course deleted' });
+    expect((await deleted).message).toBe('Course deleted');
   });
 
-  it('filters by category and combines it with a search', () => {
-    expect(courses.search('', 'Business').every((c) => c.category === 'Business')).toBe(true);
-    expect(courses.search('', '').length).toBe(COURSES_SEED.length);
-    expect(courses.search('git', 'Design')).toEqual([]);
-    expect(courses.search('git', 'Programming').map((c) => c.id)).toEqual([9]);
+  it('loads the server-calculated earnings report', async () => {
+    const result = firstValueFrom(courses.earnings());
+    const report = { rate: 0.7, sales: 1, gross: 10, earned: 7, platform: 3, rows: [] };
+    http.expectOne({ method: 'GET', url: '/api/instructor/earnings' }).flush(report);
+    expect(await result).toEqual(report);
   });
 
-  it('lists only the courses of one instructor', () => {
-    const dina = courses.forInstructor(5);
-    expect(dina.length).toBeGreaterThan(0);
-    expect(dina.every((c) => c.instructorId === 5)).toBe(true);
-  });
-
-  it('refuses to add a course when logged out or as a student', () => {
-    expect(courses.add(NEW_COURSE)).toBe('Only instructors can add courses');
+  it('shows management actions to owners and admins', () => {
+    const item = courses.display(course);
+    expect(courses.canManage(item)).toBeFalse();
     signIn('student1');
-    expect(courses.add(NEW_COURSE)).toBe('Only instructors can add courses');
-    expect(courses.list().length).toBe(COURSES_SEED.length);
-  });
-
-  it('adds a course owned by the logged-in instructor and saves it to localStorage', () => {
-    signIn('instructor1');
-    expect(courses.add({ ...NEW_COURSE, price: 12.345 })).toBeNull();
-    const added = courses.list().at(-1)!;
-    expect(added).toEqual(jasmine.objectContaining({ id: COURSES_SEED.length + 1, instructorId: 5, price: 12.35 }));
-    expect(added.thumbnail).toContain('data:image/svg+xml'); // generated when none uploaded
-    const stored = TestBed.inject(StorageService).local.get<Course[]>(KEYS.courses)!;
-    expect(stored.length).toBe(COURSES_SEED.length + 1);
-  });
-
-  it('ignores an instructorId sent by an instructor (they always own what they add)', () => {
-    signIn('instructor1');
-    courses.add({ ...NEW_COURSE, instructorId: 6 });
-    expect(courses.list().at(-1)!.instructorId).toBe(5);
-  });
-
-  it('lets an admin add a course for a chosen instructor, but not without one', () => {
-    signIn('admin');
-    expect(courses.add(NEW_COURSE)).toBe('Choose an instructor for this course');
-    expect(courses.add({ ...NEW_COURSE, instructorId: 6 })).toBeNull();
-    expect(courses.list().at(-1)!.instructorId).toBe(6);
-  });
-
-  it('validates title, price and description', () => {
-    signIn('instructor1');
-    expect(courses.add({ ...NEW_COURSE, title: '   ' })).toBe('Title is required');
-    expect(courses.add({ ...NEW_COURSE, price: -1 })).toBe('Price must be 0 or more');
-    expect(courses.add({ ...NEW_COURSE, price: NaN })).toBe('Price must be 0 or more');
-    expect(courses.add({ ...NEW_COURSE, description: '' })).toBe('Description is required');
-    expect(courses.list().length).toBe(COURSES_SEED.length);
-  });
-
-  it('lets an instructor edit their own course', () => {
-    signIn('instructor1');
-    expect(courses.update(1, { title: 'UI Design Pro', price: 55 })).toBeNull();
-    expect(courses.get(1)).toEqual(jasmine.objectContaining({ title: 'UI Design Pro', price: 55, instructorId: 5 }));
-  });
-
-  it("blocks an instructor from editing or deleting another instructor's course", () => {
-    signIn('instructor1');
-    expect(courses.update(3, { price: 1 })).toBe('You can only edit your own courses'); // course 3 is Karim's
-    expect(courses.remove(3)).toBe('You can only delete your own courses');
-    expect(courses.get(3)?.price).toBe(39.99);
-  });
-
-  it('keeps an uploaded thumbnail when other fields change', () => {
-    signIn('instructor1');
-    courses.update(1, { thumbnail: 'data:image/png;base64,AAAA' });
-    courses.update(1, { title: 'Renamed' });
-    expect(courses.get(1)?.thumbnail).toBe('data:image/png;base64,AAAA');
-  });
-
-  it('deletes an own course, and reports an unknown one', () => {
-    signIn('instructor1');
-    expect(courses.remove(1)).toBeNull();
-    expect(courses.get(1)).toBeUndefined();
-    expect(courses.remove(1)).toBe('Course not found');
-    expect(courses.update(1, { price: 5 })).toBe('Course not found');
-  });
-
-  it('lets an admin edit and delete any course', () => {
-    signIn('admin');
-    expect(courses.update(3, { price: 9 })).toBeNull();
-    expect(courses.remove(4)).toBeNull();
-  });
-
-  it('knows who can manage a course', () => {
-    const course = courses.get(1)!; // Dina's
-    expect(courses.canManage(course)).toBe(false); // logged out
-    signIn('student1');
-    expect(courses.canManage(course)).toBe(false);
+    expect(courses.canManage(item)).toBeFalse();
     signIn('instructor2');
-    expect(courses.canManage(course)).toBe(false);
+    expect(courses.canManage(item)).toBeFalse();
     signIn('instructor1');
-    expect(courses.canManage(course)).toBe(true);
-  });
-
-  it('resolves instructor names', () => {
-    expect(courses.instructorName(5)).toBe('Dina Instructor');
-    expect(courses.instructorName(404)).toBe('Unknown instructor');
-    expect(courses.instructors().map((u) => u.id)).toEqual([5, 6]);
+    expect(courses.canManage(item)).toBeTrue();
+    signIn('admin');
+    expect(courses.canManage(item)).toBeTrue();
   });
 });

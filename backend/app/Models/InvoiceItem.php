@@ -12,5 +12,5 @@ class InvoiceItem extends Model
 
     protected $casts = ['price' => 'float'];
 
-    public function course() { return $this->belongsTo(Course::class); }
+    public function course() { return $this->belongsTo(Course::class)->withTrashed(); }
 }

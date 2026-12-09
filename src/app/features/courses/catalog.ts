@@ -1,9 +1,11 @@
 import { Component, computed, inject, signal } from '@angular/core';
+import { toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { catchError, map, of, startWith, switchMap } from 'rxjs';
 import { CATEGORIES } from '../../core/config';
 import { Category } from '../../core/models';
 import { StorageService } from '../../core/services/storage.service';
-import { CourseService } from './course.service';
+import { CatalogCourse, CourseService, CourseSort, courseLoadError } from './course.service';
 
 const CATEGORY_COOKIE = 'sw_last_category';
 
@@ -20,6 +22,7 @@ const CATEGORY_COOKIE = 'sw_last_category';
           <input
             id="search"
             type="search"
+            maxlength="255"
             placeholder="Search by title, topic or category"
             [value]="query()"
             (input)="query.set($any($event.target).value)"
@@ -44,8 +47,13 @@ const CATEGORY_COOKIE = 'sw_last_category';
         </div>
       </div>
 
+      @if (state().loading) {
+        <p role="status">Loading courses…</p>
+      } @else if (state().error; as error) {
+        <p class="error" role="alert">{{ error }}</p>
+        <button class="btn secondary" type="button" (click)="retry()">Try again</button>
+      } @else {
       <p class="count" role="status">{{ results().length }} course{{ results().length === 1 ? '' : 's' }} found</p>
-
       @if (results().length) {
         <div class="grid">
           @for (c of results(); track c.id) {
@@ -53,7 +61,7 @@ const CATEGORY_COOKIE = 'sw_last_category';
               <img [src]="c.thumbnail" [alt]="c.title + ' thumbnail'" loading="lazy" width="320" height="180" />
               <span class="badge">{{ c.category }}</span>
               <h2>{{ c.title }}</h2>
-              <p class="by">by {{ instructorName(c.instructorId) }}</p>
+              <p class="by">by {{ c.instructorName }}</p>
               <p class="meta">
                 <strong>\${{ c.price.toFixed(2) }}</strong>
               </p>
@@ -65,6 +73,7 @@ const CATEGORY_COOKIE = 'sw_last_category';
           <p>No courses match your search.</p>
           <button class="btn secondary" type="button" (click)="reset()">Clear filters</button>
         </div>
+      }
       }
     </section>
   `,
@@ -90,16 +99,24 @@ export class Catalog {
   // Local UI state lives in signals inside this component; only the chosen category is remembered (cookie).
   query = signal('');
   category = signal<Category | ''>(this.initialCategory());
-  sort = signal<'title' | 'priceAsc' | 'priceDesc'>('title');
+  sort = signal<CourseSort>('title');
+  private readonly attempt = signal(0);
+  private readonly filters = computed(() => ({
+    query: this.query(), category: this.category(), sort: this.sort(), attempt: this.attempt(),
+  }));
+  private readonly loading = { courses: [] as CatalogCourse[], loading: true, error: '' };
+  readonly state = toSignal(toObservable(this.filters).pipe(
+    switchMap(({ query, category, sort }) => this.courseService.catalog(query, category, sort).pipe(
+      map((courses) => ({ courses, loading: false, error: '' })),
+      catchError((error: unknown) => of({ courses: [], loading: false, error: courseLoadError(error) })),
+      startWith(this.loading),
+    )),
+  ), { initialValue: this.loading });
+  readonly results = computed(() => this.state().courses);
 
-  results = computed(() => {
-    const list = [...this.courseService.search(this.query(), this.category())];
-    switch (this.sort()) {
-      case 'priceAsc': return list.sort((a, b) => a.price - b.price);
-      case 'priceDesc': return list.sort((a, b) => b.price - a.price);
-      default: return list.sort((a, b) => a.title.localeCompare(b.title));
-    }
-  });
+  retry() {
+    this.attempt.update((attempt) => attempt + 1);
+  }
 
   setCategory(value: Category | '') {
     this.category.set(value);
@@ -110,10 +127,6 @@ export class Catalog {
   reset() {
     this.query.set('');
     this.setCategory('');
-  }
-
-  instructorName(id: number): string {
-    return this.courseService.instructorName(id);
   }
 
   /** A ?category=Design link (from Home) wins over the remembered cookie. */
